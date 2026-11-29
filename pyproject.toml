@@ -1,0 +1,47 @@
+[project]
+name = "gh-activity-warehouse"
+version = "0.1.0"
+description = "Daily warehouse of public GitHub activity from GH Archive, with repeat-safe loads and published data quality"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.13"
+dependencies = [
+    "duckdb>=2.0.0",
+]
+
+[project.scripts]
+ghaw = "ghaw.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "ghaw"
+
+[tool.uv]
+# Supply chain: only resolve releases that have been public for two weeks,
+# so a freshly published (possibly compromised) version is never picked up.
+# Move this date forward deliberately when updating dependencies.
+exclude-newer = "2026-11-15T00:00:00Z"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "RUF", "SIM", "PT"]
+ignore = ["S101"] # assert is fine in tests
+
+[tool.mypy]
+strict = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.5",
+]
