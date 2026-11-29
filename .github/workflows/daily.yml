@@ -25,7 +25,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      AIRFLOW_HOME: ${{ runner.temp }}/airflow
       AIRFLOW__CORE__DAGS_FOLDER: ${{ github.workspace }}/orchestration/dags
       AIRFLOW__CORE__LOAD_EXAMPLES: "False"
       GHAW_DATABASE: ${{ github.workspace }}/data/warehouse.duckdb
@@ -35,6 +34,9 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      - name: Keep Airflow's own files outside the repository
+        run: echo "AIRFLOW_HOME=$RUNNER_TEMP/airflow" >> "$GITHUB_ENV"
 
       - name: Install the pipeline and, separately, Airflow
         run: |
