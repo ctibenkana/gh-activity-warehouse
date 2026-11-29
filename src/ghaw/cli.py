@@ -12,6 +12,8 @@ from pathlib import Path
 import duckdb
 
 from ghaw.hours import ArchiveHour, hours_between
+from ghaw.quality import FAIL
+from ghaw.site import publish
 from ghaw.source import HourNotPublishedError, download_hour
 from ghaw.transform import DEFAULT_PROJECT_DIR, run_dbt
 from ghaw.warehouse import LoadResult, connect, load_hour, loaded_hours
@@ -163,6 +165,21 @@ def _transform(arguments: argparse.Namespace) -> int:
     return run_dbt(arguments.database, Path(arguments.project_dir))
 
 
+def _publish(arguments: argparse.Namespace) -> int:
+    if not arguments.database.startswith("md:") and not Path(arguments.database).exists():
+        print(f"error: no warehouse at {arguments.database}", file=sys.stderr)
+        return 2
+    results_file = Path(arguments.project_dir) / "target" / "run_results.json"
+    checks = publish(arguments.database, Path(arguments.out), dbt_run_results=results_file)
+    for check in checks:
+        print(f"{check.status.upper():<5} {check.name}: {check.detail}")
+    print(f"wrote {arguments.out}/index.html and {arguments.out}/quality.html")
+    # Publishing succeeds even when checks fail: the page exists to show bad news.
+    # --strict turns a failed check into a non-zero exit for use as a gate.
+    failed = any(check.status == FAIL for check in checks)
+    return 1 if arguments.strict and failed else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ghaw", description=__doc__)
     database = argparse.ArgumentParser(add_help=False)
@@ -209,6 +226,18 @@ def main(argv: list[str] | None = None) -> int:
         help=f"dbt project directory (default: {DEFAULT_PROJECT_DIR})",
     )
     transform.set_defaults(run=_transform)
+
+    publish_command = commands.add_parser(
+        "publish", parents=[database], help="write the public dashboard and data-quality pages"
+    )
+    publish_command.add_argument("--out", default="site", help="output directory (default: site)")
+    publish_command.add_argument(
+        "--project-dir",
+        default=DEFAULT_PROJECT_DIR,
+        help="dbt project directory, read for the last build's results",
+    )
+    publish_command.add_argument("--strict", action="store_true", help="exit 1 if any check failed")
+    publish_command.set_defaults(run=_publish)
 
     status = commands.add_parser(
         "status", parents=[database], help="what is loaded, what is missing, what has drifted"

@@ -24,6 +24,8 @@ jobs:
   run:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    outputs:
+      pages: ${{ steps.pages.outcome == 'success' }}
     env:
       AIRFLOW__CORE__DAGS_FOLDER: ${{ github.workspace }}/orchestration/dags
       AIRFLOW__CORE__LOAD_EXAMPLES: "False"
@@ -74,6 +76,15 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The pages are published even when the run failed, so the data-quality
+      # page shows the failure instead of yesterday's good news.
+      - name: Upload the public pages
+        id: pages
+        if: always() && hashFiles('site/index.html') != ''
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
       # Saved even when a later task failed: every hour that did load was
       # committed as a whole, so what is in the file is always consistent.
       - name: Save the warehouse for the next run
@@ -82,3 +93,19 @@ jobs:
         with:
           path: data/warehouse.duckdb
           key: warehouse-${{ github.run_id }}
+
+  deploy:
+    needs: run
+    # Runs after a failed run too, as long as pages were produced.
+    if: always() && needs.run.outputs.pages == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

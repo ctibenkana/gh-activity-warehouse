@@ -3,6 +3,7 @@
 Each run handles one finished UTC day: the day before the run's logical date.
 
     load_day ──> fill_recent_gaps ──> transform ──> status
+                                          └──────> publish (runs even if a step failed)
 
 Airflow only sequences the steps. Every task is a `ghaw` command run in the
 pipeline's own environment, so Airflow's dependencies and the pipeline's never
@@ -16,7 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from airflow.providers.standard.operators.bash import BashOperator
-from airflow.sdk import DAG
+from airflow.sdk import DAG, TriggerRule
 
 # The repository root; override when the DAG file is deployed somewhere else.
 GHAW_HOME = os.environ.get("GHAW_HOME", str(Path(__file__).resolve().parents[2]))
@@ -71,4 +72,14 @@ with DAG(
         retries=0,
     )
 
-    load_day >> fill_recent_gaps >> transform >> status
+    # Writes the dashboard and the data-quality page. It runs whatever happened
+    # upstream: the quality page is most useful on the day something failed.
+    # `status` stays a separate end of the DAG so a failed step still fails the run.
+    publish = BashOperator(
+        task_id="publish",
+        bash_command=f"{GHAW} publish --out site",
+        retries=0,
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
+
+    load_day >> fill_recent_gaps >> transform >> [status, publish]

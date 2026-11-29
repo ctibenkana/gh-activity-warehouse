@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import itertools
 from pathlib import Path
 
 DAG_FILE = Path(__file__).resolve().parents[1] / "dags" / "ghaw_daily.py"
@@ -18,19 +17,37 @@ def load_dag():  # type: ignore[no-untyped-def]
     return module.dag
 
 
-def test_tasks_run_in_one_line() -> None:
+def test_task_order() -> None:
     dag = load_dag()
     assert dag.dag_id == "ghaw_daily"
-    order = [task.task_id for task in dag.topological_sort()]
-    assert order == ["load_day", "fill_recent_gaps", "transform", "status"]
-    for upstream, downstream in itertools.pairwise(order):
-        assert dag.get_task(downstream).upstream_task_ids == {upstream}
+    upstream = {task.task_id: task.upstream_task_ids for task in dag.tasks}
+    assert upstream == {
+        "load_day": set(),
+        "fill_recent_gaps": {"load_day"},
+        "transform": {"fill_recent_gaps"},
+        "status": {"transform"},
+        "publish": {"transform"},
+    }
+
+
+def test_publish_runs_even_after_a_failure_but_the_run_still_fails() -> None:
+    dag = load_dag()
+    assert dag.get_task("publish").trigger_rule.value == "all_done"
+    # `status` keeps the default rule, so a failed transform leaves it
+    # upstream_failed and the run is marked failed.
+    assert dag.get_task("status").trigger_rule.value == "all_success"
 
 
 def test_only_the_loading_steps_retry() -> None:
     dag = load_dag()
     retries = {task.task_id: task.retries for task in dag.tasks}
-    assert retries == {"load_day": 2, "fill_recent_gaps": 2, "transform": 0, "status": 0}
+    assert retries == {
+        "load_day": 2,
+        "fill_recent_gaps": 2,
+        "transform": 0,
+        "status": 0,
+        "publish": 0,
+    }
 
 
 def test_one_run_at_a_time_and_no_catchup() -> None:

@@ -2,7 +2,9 @@
 
 A data pipeline that loads public GitHub activity from [GH Archive](https://www.gharchive.org/) into a warehouse, one UTC hour at a time, and accounts for every record it reads.
 
-**Status: early.** Loading, modelling and the daily run work: an Airflow DAG loads each finished day, fills gaps, and rebuilds a tested star schema, on a schedule in GitHub Actions. Published data quality and the public dashboard are planned below and not built yet.
+**Live:** [dashboard](https://ctibenkana.github.io/gh-activity-warehouse/) · [data quality](https://ctibenkana.github.io/gh-activity-warehouse/quality.html), rebuilt by the daily run.
+
+**Status:** loading, modelling, the daily run and the published pages work. Incremental models, retention and alerts are next.
 
 ## What works today
 
@@ -15,6 +17,7 @@ $ uv run ghaw backfill --from 2026-11-28-0 --to 2026-11-28-23
 24 hours: 24 loaded, 0 skipped, 0 not published, 0 failed; 106847 events in 92 s
 
 $ uv run ghaw transform                        # build and test the dbt models
+uv run ghaw publish                          # write site/index.html and site/quality.html
 uv run ghaw status
 hours loaded        27 (2026-11-28-0 to 2026-11-29-2)
 hours missing       0
@@ -57,6 +60,15 @@ It runs every day at 02:30 UTC in [GitHub Actions](.github/workflows/daily.yml).
 
 Between runs the warehouse file is kept in the GitHub Actions cache. That is interim storage, not durable.
 
+## Published pages
+
+Each run ends by writing two pages to GitHub Pages:
+
+- **Dashboard:** events per day, events by type, most starred repositories.
+- **Data quality:** seven checks (freshness, completeness, reconciliation, quarantine rate, schema drift, volume, model tests) with their results, plus loads by day, quarantine reasons and drift.
+
+The quality page is published even when the run fails, so it shows the failure and not yesterday's good result.
+
 ## Run it
 
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.13.
@@ -66,6 +78,7 @@ uv sync
 uv run ghaw ingest --hour 2026-11-25-15      # one hour, about 5 MB
 uv run ghaw backfill --from 2026-11-28-0 --to 2026-11-28-23
 uv run ghaw transform                        # build and test the dbt models
+uv run ghaw publish                          # write site/index.html and site/quality.html
 uv run ghaw status
 uv run pytest
 ```
@@ -80,7 +93,7 @@ The warehouse is a DuckDB file at `data/warehouse.duckdb` (override with `--data
 | 2 | Backfill a range of hours, schema drift detection (done) |
 | 3 | dbt models: staging and a star schema, with tests (done) |
 | 4 | Airflow workflow and a daily scheduled run (done) |
-| 5 | Public dashboard and data-quality report |
+| 5 | Public dashboard and data-quality report (done) |
 | 6 | Incremental models, late data, retention, alerts |
 | 7 | Spark benchmark over months of history |
 | 8 | The same dbt project on Snowflake |
