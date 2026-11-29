@@ -253,3 +253,71 @@ def loaded_hours(connection: duckdb.DuckDBPyConnection) -> set[ArchiveHour]:
         "SELECT DISTINCT strftime(source_hour AT TIME ZONE 'UTC', '%Y-%m-%d-%H') FROM raw.load_log"
     ).fetchall()
     return {ArchiveHour.parse(row[0]) for row in rows}
+
+
+@dataclass(frozen=True)
+class PruneResult:
+    cutoff: datetime | None
+    events_deleted: int
+    quarantine_deleted: int
+    reason: str = ""
+
+
+def prune_raw(connection: duckdb.DuckDBPyConnection, keep_days: int) -> PruneResult:
+    """Delete raw events and quarantined lines older than `keep_days`.
+
+    "Older" is measured from the newest loaded hour, not from the clock, so a
+    warehouse that has not been updated for a month does not lose its raw data.
+
+    Raw rows are only deleted once the models hold them: nothing is pruned
+    unless intermediate.int_events exists and covers the hours to be deleted.
+    The load log and the drift records are kept in full.
+    """
+    if keep_days < 1:
+        raise ValueError("keep_days must be at least 1")
+    has_history = connection.execute(
+        "SELECT count(*) FROM information_schema.tables "
+        "WHERE table_schema = 'intermediate' AND table_name = 'int_events'"
+    ).fetchone()
+    if not has_history or not has_history[0]:
+        return PruneResult(None, 0, 0, "int_events does not exist yet; run the models first")
+
+    row = connection.execute(
+        "SELECT max(source_hour) - to_days(?) FROM raw.load_log", [keep_days]
+    ).fetchone()
+    cutoff = row[0] if row else None
+    if cutoff is None:
+        return PruneResult(None, 0, 0, "nothing has been loaded")
+
+    # Every event about to be deleted must already be in int_events.
+    unmodelled = connection.execute(
+        """
+        SELECT count(*) FROM (
+            SELECT DISTINCT event_id FROM raw.events WHERE source_hour < ?
+        ) AS old_events
+        WHERE event_id NOT IN (SELECT event_id FROM intermediate.int_events)
+        """,
+        [cutoff],
+    ).fetchone()
+    if unmodelled and unmodelled[0]:
+        return PruneResult(
+            None,
+            0,
+            0,
+            f"{unmodelled[0]} old events are not in int_events; run the models first",
+        )
+
+    connection.execute("BEGIN")
+    try:
+        events = connection.execute(
+            "DELETE FROM raw.events WHERE source_hour < ? RETURNING 1", [cutoff]
+        ).fetchall()
+        quarantined = connection.execute(
+            "DELETE FROM raw.quarantine WHERE source_hour < ? RETURNING 1", [cutoff]
+        ).fetchall()
+        connection.execute("COMMIT")
+    except BaseException:
+        connection.execute("ROLLBACK")
+        raise
+    connection.execute("CHECKPOINT")
+    return PruneResult(cutoff, len(events), len(quarantined))

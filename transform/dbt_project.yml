@@ -13,6 +13,8 @@ models:
     staging:
       +schema: staging
       +materialized: view
+    intermediate:
+      +schema: intermediate
     marts:
       +schema: marts
       +materialized: table
@@ -20,3 +22,8 @@ models:
 seeds:
   ghaw:
     +schema: staging
+
+vars:
+  # Set to true to rebuild int_events for every hour still in the raw layer,
+  # for example after changing a rule in stg_events.
+  reprocess_all: false

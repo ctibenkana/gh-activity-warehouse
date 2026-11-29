@@ -13,7 +13,7 @@ with observed as (
             partition by repo_id
             order by created_at_utc, event_id
         ) as previous_name
-    from {{ ref('stg_events') }}
+    from {{ ref('int_events') }}
 
 ),
 

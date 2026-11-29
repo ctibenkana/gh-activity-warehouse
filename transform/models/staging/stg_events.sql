@@ -1,4 +1,5 @@
--- One row per GitHub event, cleaned and typed.
+-- One row per GitHub event, cleaned and typed, for the raw data currently kept.
+-- Raw data is pruned after a retention period; int_events keeps the history.
 --
 -- The raw layer is replaced hour by hour, so one event can only appear twice if
 -- the source published it in two different hourly files. The earliest wins.
@@ -30,7 +31,8 @@ events as (
         org_id,
         org_login,
         payload,
-        source_hour at time zone 'UTC' as source_hour_utc
+        source_hour at time zone 'UTC' as source_hour_utc,
+        loaded_at at time zone 'UTC' as raw_loaded_at_utc
     from ranked
     where occurrence = 1
 
@@ -59,7 +61,8 @@ select
             and coalesce(events.payload ->> '$.pull_request.merged' = 'true', false)
         )
     ) as is_pull_request_merged,
-    events.source_hour_utc
+    events.source_hour_utc,
+    events.raw_loaded_at_utc
 from events
 left join {{ ref('known_bot_logins') }} as bots
     on events.actor_login = bots.actor_login

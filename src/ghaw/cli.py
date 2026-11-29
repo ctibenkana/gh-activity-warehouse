@@ -11,12 +11,13 @@ from pathlib import Path
 
 import duckdb
 
+from ghaw.alert import build_message, send_discord
 from ghaw.hours import ArchiveHour, hours_between
-from ghaw.quality import FAIL
+from ghaw.quality import FAIL, run_checks
 from ghaw.site import publish
 from ghaw.source import HourNotPublishedError, download_hour
 from ghaw.transform import DEFAULT_PROJECT_DIR, run_dbt
-from ghaw.warehouse import LoadResult, connect, load_hour, loaded_hours
+from ghaw.warehouse import LoadResult, connect, load_hour, loaded_hours, prune_raw
 
 DEFAULT_DATABASE = "data/warehouse.duckdb"
 DEFAULT_MAX_HOURS = 31 * 24
@@ -162,7 +163,49 @@ def _status(arguments: argparse.Namespace) -> int:
 
 
 def _transform(arguments: argparse.Namespace) -> int:
-    return run_dbt(arguments.database, Path(arguments.project_dir))
+    return run_dbt(
+        arguments.database, Path(arguments.project_dir), reprocess_all=arguments.reprocess_all
+    )
+
+
+def _prune(arguments: argparse.Namespace) -> int:
+    connection = connect(arguments.database)
+    try:
+        result = prune_raw(connection, arguments.keep_days)
+    finally:
+        connection.close()
+    if result.cutoff is None:
+        print(f"nothing pruned: {result.reason}")
+        return 0
+    print(
+        f"pruned raw data older than {result.cutoff:%Y-%m-%d %H}:00 UTC: "
+        f"{result.events_deleted} events, {result.quarantine_deleted} quarantined lines"
+    )
+    return 0
+
+
+def _alert(arguments: argparse.Namespace) -> int:
+    run_failed = arguments.run_status not in ("", "success")
+    checks = []
+    if arguments.database.startswith("md:") or Path(arguments.database).exists():
+        connection = connect(arguments.database)
+        try:
+            results_file = Path(arguments.project_dir) / "target" / "run_results.json"
+            checks = run_checks(connection, dbt_run_results=results_file)
+        finally:
+            connection.close()
+    message = build_message(checks, run_failed=run_failed, run_url=arguments.run_url)
+    if message is None:
+        print("nothing to alert about")
+        return 0
+    print(message)
+    webhook = os.environ.get("GHAW_DISCORD_WEBHOOK", "")
+    if not webhook:
+        print("(GHAW_DISCORD_WEBHOOK is not set, so nothing was sent)")
+        return 0
+    send_discord(webhook, message)
+    print("sent to Discord")
+    return 0
 
 
 def _publish(arguments: argparse.Namespace) -> int:
@@ -225,7 +268,30 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_PROJECT_DIR,
         help=f"dbt project directory (default: {DEFAULT_PROJECT_DIR})",
     )
+    transform.add_argument(
+        "--reprocess-all",
+        action="store_true",
+        help="rebuild int_events for every hour still in the raw layer, e.g. after a rule change",
+    )
     transform.set_defaults(run=_transform)
+
+    prune = commands.add_parser(
+        "prune", parents=[database], help="delete raw data older than the retention period"
+    )
+    prune.add_argument("--keep-days", type=int, default=14, help="days of raw data to keep")
+    prune.set_defaults(run=_prune)
+
+    alert = commands.add_parser(
+        "alert",
+        parents=[database],
+        help="send a Discord message if something needs a look",
+    )
+    alert.add_argument(
+        "--run-status", default="", help="status of the surrounding run, e.g. failure"
+    )
+    alert.add_argument("--run-url", default=None, help="link to the run, included in the message")
+    alert.add_argument("--project-dir", default=DEFAULT_PROJECT_DIR, help="dbt project directory")
+    alert.set_defaults(run=_alert)
 
     publish_command = commands.add_parser(
         "publish", parents=[database], help="write the public dashboard and data-quality pages"

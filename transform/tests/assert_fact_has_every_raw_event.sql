@@ -1,16 +1,8 @@
--- Every distinct event in the raw layer must reach the fact table, once.
--- Returns a row (and fails) when the two counts differ.
-with raw_events as (
-    select count(distinct event_id) as events from {{ source('raw', 'events') }}
-),
-
-facts as (
-    select count(*) as events from {{ ref('fact_events') }}
-)
-
-select
-    raw_events.events as raw_events,
-    facts.events as fact_events
-from raw_events
-cross join facts
-where raw_events.events <> facts.events
+-- Every event still in the raw layer must be in the fact table.
+-- (The fact table also holds older events whose raw rows have been pruned.)
+-- Returns the missing events, so the test fails if there are any.
+select raw_events.event_id
+from (select distinct event_id from {{ source('raw', 'events') }}) as raw_events
+left join {{ ref('fact_events') }} as facts
+    on raw_events.event_id = facts.event_id
+where facts.event_id is null

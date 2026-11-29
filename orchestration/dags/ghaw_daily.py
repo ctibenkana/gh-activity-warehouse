@@ -2,8 +2,8 @@
 
 Each run handles one finished UTC day: the day before the run's logical date.
 
-    load_day ──> fill_recent_gaps ──> transform ──> status
-                                          └──────> publish (runs even if a step failed)
+    load_day ──> fill_recent_gaps ──> transform ──> prune ──> status
+                                                       └─────> publish (runs even if a step failed)
 
 Airflow only sequences the steps. Every task is a `ghaw` command run in the
 pipeline's own environment, so Airflow's dependencies and the pipeline's never
@@ -27,6 +27,8 @@ GHAW = "env -u VIRTUAL_ENV uv run ghaw"
 # The day being processed, and the first day of the gap-filling window.
 DAY = "{{ macros.ds_add(ds, -1) }}"
 GAP_WINDOW_START = "{{ macros.ds_add(ds, -3) }}"
+# Raw payloads are bulky and can be fetched again from GH Archive.
+RAW_RETENTION_DAYS = 14
 
 with DAG(
     dag_id="ghaw_daily",
@@ -66,6 +68,15 @@ with DAG(
         retries=0,  # a failing test will not pass on a second try
     )
 
+    # Deletes raw data older than the retention period. It comes after the
+    # models on purpose: raw rows may only go once int_events holds them, and
+    # the command checks that itself as well.
+    prune = BashOperator(
+        task_id="prune",
+        bash_command=f"{GHAW} prune --keep-days {RAW_RETENTION_DAYS}",
+        retries=0,
+    )
+
     status = BashOperator(
         task_id="status",
         bash_command=f"{GHAW} status",
@@ -75,6 +86,7 @@ with DAG(
     # Writes the dashboard and the data-quality page. It runs whatever happened
     # upstream: the quality page is most useful on the day something failed.
     # `status` stays a separate end of the DAG so a failed step still fails the run.
+    # It follows `prune` so that it never reads the file while another task writes.
     publish = BashOperator(
         task_id="publish",
         bash_command=f"{GHAW} publish --out site",
@@ -82,4 +94,4 @@ with DAG(
         trigger_rule=TriggerRule.ALL_DONE,
     )
 
-    load_day >> fill_recent_gaps >> transform >> [status, publish]
+    load_day >> fill_recent_gaps >> transform >> prune >> [status, publish]

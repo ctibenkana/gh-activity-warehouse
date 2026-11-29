@@ -4,7 +4,7 @@ A data pipeline that loads public GitHub activity from [GH Archive](https://www.
 
 **Live:** [dashboard](https://ctibenkana.github.io/gh-activity-warehouse/) · [data quality](https://ctibenkana.github.io/gh-activity-warehouse/quality.html), rebuilt by the daily run.
 
-**Status:** loading, modelling, the daily run and the published pages work. Incremental models, retention and alerts are next.
+**Status:** loading, modelling, the daily run, published pages, incremental history, retention and alerts work. A Spark benchmark and a Snowflake target are next.
 
 ## What works today
 
@@ -17,6 +17,7 @@ $ uv run ghaw backfill --from 2026-11-28-0 --to 2026-11-28-23
 24 hours: 24 loaded, 0 skipped, 0 not published, 0 failed; 106847 events in 92 s
 
 $ uv run ghaw transform                        # build and test the dbt models
+uv run ghaw prune --keep-days 14             # delete raw data older than 14 days
 uv run ghaw publish                          # write site/index.html and site/quality.html
 uv run ghaw status
 hours loaded        27 (2026-11-28-0 to 2026-11-29-2)
@@ -38,23 +39,26 @@ drift findings      0
 
 | Layer | Tables | Built by |
 |---|---|---|
-| `raw` | `events`, `quarantine`, `schema_drift`, `load_log` | `ghaw ingest`, `ghaw backfill` |
-| `staging` | `stg_events`: one row per event, cleaned; merge and bot rules defined once | dbt |
-| `marts` | `fact_events`, `dim_date`, `dim_actor`, `dim_repository`, `repo_daily_activity`, `trending_repositories` | dbt |
+| `raw` | `events`, `quarantine`, `schema_drift`, `load_log` | `ghaw ingest`, `ghaw backfill`; events and quarantine are kept for 14 days |
+| `staging` | `stg_events`: one row per event, cleaned; merge and bot rules defined once | dbt, a view over the raw data still kept |
+| `intermediate` | `int_events`: one slim row per event, kept permanently, updated incrementally | dbt |
+| `marts` | `fact_events`, `dim_date`, `dim_actor`, `dim_repository`, `repo_daily_activity`, `trending_repositories` | dbt, rebuilt from `int_events` |
+
+Raw payloads are bulky and can be fetched again, so they are pruned after 14 days. `int_events` is what keeps history: each run reprocesses exactly the hours that were loaded or reloaded since the last one, however old, and replaces each as a whole.
 
 `dim_repository` keeps history: a repository that is renamed gets a new version, and events stay attached to the name they happened under. In one real day, 43 repositories changed name.
 
 ```console
 $ uv run ghaw transform
 ...
-Done. PASS=47 WARN=0 ERROR=0 SKIP=0 TOTAL=47
+Done. PASS=53 WARN=0 ERROR=0 SKIP=0 TOTAL=53
 ```
 
-The 47 are 8 models and seeds, 34 data tests and 5 unit tests. They include checks that the fact table has exactly as many rows as the raw layer has distinct events, and that the daily summary adds up to the fact.
+The 53 are 9 models and seeds, 39 data tests and 5 unit tests. They include checks that the fact table has exactly as many rows as the raw layer has distinct events, and that the daily summary adds up to the fact.
 
 ## Daily run
 
-An Airflow DAG ([orchestration/dags/ghaw_daily.py](orchestration/dags/ghaw_daily.py)) runs four tasks in order: load yesterday, fill gaps from the last three days, rebuild and test the models, report status.
+An Airflow DAG ([orchestration/dags/ghaw_daily.py](orchestration/dags/ghaw_daily.py)) loads yesterday, fills gaps from the last three days, rebuilds and tests the models, prunes old raw data, reports status and publishes the pages. A failed run or a failed check sends a Discord alert.
 
 It runs every day at 02:30 UTC in [GitHub Actions](.github/workflows/daily.yml). There is no Airflow server: the workflow executes one run of the DAG in a single process with `airflow dags test` and then shuts down. The DAG file is an ordinary one and would run unchanged on a real Airflow deployment. [Design note 4](docs/design-notes/04-airflow-and-the-daily-run.md) says what this approach does and does not show.
 
@@ -78,6 +82,7 @@ uv sync
 uv run ghaw ingest --hour 2026-11-25-15      # one hour, about 5 MB
 uv run ghaw backfill --from 2026-11-28-0 --to 2026-11-28-23
 uv run ghaw transform                        # build and test the dbt models
+uv run ghaw prune --keep-days 14             # delete raw data older than 14 days
 uv run ghaw publish                          # write site/index.html and site/quality.html
 uv run ghaw status
 uv run pytest
@@ -94,7 +99,7 @@ The warehouse is a DuckDB file at `data/warehouse.duckdb` (override with `--data
 | 3 | dbt models: staging and a star schema, with tests (done) |
 | 4 | Airflow workflow and a daily scheduled run (done) |
 | 5 | Public dashboard and data-quality report (done) |
-| 6 | Incremental models, late data, retention, alerts |
+| 6 | Incremental models, late data, retention, alerts (done) |
 | 7 | Spark benchmark over months of history |
 | 8 | The same dbt project on Snowflake |
 

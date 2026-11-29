@@ -4,7 +4,7 @@ with bounds as (
     select
         min(event_date) as first_date,
         max(event_date) as last_date
-    from {{ ref('stg_events') }}
+    from {{ ref('int_events') }}
 
 ),
 

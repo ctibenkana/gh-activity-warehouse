@@ -10,7 +10,9 @@ from pathlib import Path
 DEFAULT_PROJECT_DIR = "transform"
 
 
-def run_dbt(database: str, project_dir: Path, command: str = "build") -> int:
+def run_dbt(
+    database: str, project_dir: Path, command: str = "build", *, reprocess_all: bool = False
+) -> int:
     """Run `dbt <command>` and return its exit code (0 only if every model and test passed)."""
     if not (project_dir / "dbt_project.yml").exists():
         print(f"error: no dbt project at {project_dir}", file=sys.stderr)
@@ -30,6 +32,7 @@ def run_dbt(database: str, project_dir: Path, command: str = "build") -> int:
             str(project_dir),
             "--profiles-dir",
             str(project_dir),
+            *(["--vars", "{reprocess_all: true}"] if reprocess_all else []),
         ],
         env=environment,
         check=False,

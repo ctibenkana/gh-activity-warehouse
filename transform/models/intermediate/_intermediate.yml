@@ -1,0 +1,15 @@
+version: 2
+
+models:
+  - name: int_events
+    description: >
+      One row per event, kept permanently and updated incrementally by source
+      hour. The marts are built from this table, not from the raw layer.
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+      - name: source_hour_utc
+        data_tests: [not_null]
+      - name: raw_loaded_at_utc
+        description: When the hour this row came from was loaded into the raw layer.
+        data_tests: [not_null]

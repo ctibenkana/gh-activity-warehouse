@@ -78,7 +78,7 @@ unit_tests:
   - name: dim_repository_starts_a_new_version_on_rename
     model: dim_repository
     given:
-      - input: ref('stg_events')
+      - input: ref('int_events')
         rows:
           - {event_id: "1", repo_id: 9, repo_name: ada/old, created_at_utc: "2026-11-25 10:00:00"}
           - {event_id: "2", repo_id: 9, repo_name: ada/old, created_at_utc: "2026-11-25 11:00:00"}
@@ -96,7 +96,7 @@ unit_tests:
   - name: dim_repository_treats_a_name_that_comes_back_as_a_new_version
     model: dim_repository
     given:
-      - input: ref('stg_events')
+      - input: ref('int_events')
         rows:
           - {event_id: "1", repo_id: 9, repo_name: ada/a, created_at_utc: "2026-11-25 10:00:00"}
           - {event_id: "2", repo_id: 9, repo_name: ada/b, created_at_utc: "2026-11-25 11:00:00"}

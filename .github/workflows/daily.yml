@@ -85,6 +85,16 @@ jobs:
         with:
           path: site
 
+      # Sends a Discord message when the run failed or a check did not pass.
+      # Without the secret it prints the message and sends nothing.
+      - name: Alert
+        if: always()
+        env:
+          GHAW_DISCORD_WEBHOOK: ${{ secrets.GHAW_DISCORD_WEBHOOK }}
+          RUN_STATUS: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: uv run ghaw alert --run-status "$RUN_STATUS" --run-url "$RUN_URL"
+
       # Saved even when a later task failed: every hour that did load was
       # committed as a whole, so what is in the file is always consistent.
       - name: Save the warehouse for the next run

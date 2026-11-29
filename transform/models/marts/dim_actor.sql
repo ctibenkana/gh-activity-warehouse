@@ -6,5 +6,5 @@ select
     bool_or(is_bot_actor) as is_bot,
     min(created_at_utc) as first_seen_at,
     max(created_at_utc) as last_seen_at
-from {{ ref('stg_events') }}
+from {{ ref('int_events') }}
 group by actor_id

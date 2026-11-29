@@ -25,8 +25,9 @@ def test_task_order() -> None:
         "load_day": set(),
         "fill_recent_gaps": {"load_day"},
         "transform": {"fill_recent_gaps"},
-        "status": {"transform"},
-        "publish": {"transform"},
+        "prune": {"transform"},
+        "status": {"prune"},
+        "publish": {"prune"},
     }
 
 
@@ -45,6 +46,7 @@ def test_only_the_loading_steps_retry() -> None:
         "load_day": 2,
         "fill_recent_gaps": 2,
         "transform": 0,
+        "prune": 0,
         "status": 0,
         "publish": 0,
     }

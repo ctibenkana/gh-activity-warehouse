@@ -11,7 +11,7 @@ select
     events.org_id,
     events.is_bot_actor,
     events.is_pull_request_merged
-from {{ ref('stg_events') }} as events
+from {{ ref('int_events') }} as events
 inner join {{ ref('dim_repository') }} as repositories
     on
         events.repo_id = repositories.repo_id
