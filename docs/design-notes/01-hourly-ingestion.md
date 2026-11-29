@@ -37,7 +37,7 @@ Only the fields common to every event (ID, type, time, actor, repository, organi
 
 ### What counts as a bad line
 
-A line is quarantined when it is not a JSON object, or lacks an ID, a type, a parseable time with a time zone, a numeric actor ID, a numeric repository ID with a name, or a payload object. Unknown event types are accepted for now; flagging them is part of the next step.
+A line is quarantined when it is not a JSON object, or lacks an ID, a type, a parseable time with a time zone, a numeric actor ID, a numeric repository ID with a name, or a payload object. Unknown event types are accepted and recorded as drift (see note 2).
 
 ## Measured
 

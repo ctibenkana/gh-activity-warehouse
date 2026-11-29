@@ -32,6 +32,8 @@ class Event:
     org_login: str | None
     is_public: bool | None
     payload: dict[str, Any]
+    # Names of the record's top-level fields, kept so drift detection can see new ones.
+    fields: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,7 @@ def parse_line(line: str) -> Event | str:
         org_login=_optional_str(org.get("login")) if isinstance(org, dict) else None,
         is_public=is_public if isinstance(is_public, bool) else None,
         payload=payload,
+        fields=frozenset(key for key in record if isinstance(key, str)),
     )
 
 

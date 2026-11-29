@@ -11,6 +11,7 @@ from pathlib import Path
 
 import duckdb
 
+from ghaw.drift import DriftFinding, DriftTracker
 from ghaw.hours import ArchiveHour
 from ghaw.parse import Event, read_hour_file
 
@@ -53,7 +54,20 @@ CREATE TABLE IF NOT EXISTS raw.load_log (
     duplicates_dropped BIGINT NOT NULL,
     loaded_at        TIMESTAMPTZ NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS raw.schema_drift (
+    source_hour      TIMESTAMPTZ NOT NULL,
+    kind             VARCHAR NOT NULL,
+    event_type       VARCHAR,
+    field            VARCHAR,
+    occurrences      BIGINT NOT NULL,
+    example_event_id VARCHAR NOT NULL,
+    run_id           VARCHAR NOT NULL,
+    loaded_at        TIMESTAMPTZ NOT NULL
+);
 """
+
+_HOUR_TABLES = ("raw.events", "raw.quarantine", "raw.schema_drift", "raw.load_log")
 
 
 @dataclass(frozen=True)
@@ -65,6 +79,7 @@ class LoadResult:
     events_loaded: int
     lines_quarantined: int
     duplicates_dropped: int
+    drift: tuple[DriftFinding, ...] = ()
 
     @property
     def reconciles(self) -> bool:
@@ -107,7 +122,7 @@ def _event_row(event: Event) -> dict[str, object]:
 def load_hour(connection: duckdb.DuckDBPyConnection, hour: ArchiveHour, path: Path) -> LoadResult:
     """Replace everything the warehouse holds for `hour` with the contents of `path`.
 
-    Runs in one transaction: delete the hour, insert the hour, record the load.
+    Runs in one transaction: delete the hour, insert the hour, record drift and the load.
     Loading the same hour twice therefore leaves the same rows, never twice as many,
     and a failure part-way leaves the previous state untouched.
     """
@@ -116,6 +131,7 @@ def load_hour(connection: duckdb.DuckDBPyConnection, hour: ArchiveHour, path: Pa
     lines_read = duplicates = 0
     seen_ids: set[str] = set()
     rejected_rows: list[dict[str, object]] = []
+    drift = DriftTracker()
 
     with tempfile.TemporaryDirectory(prefix="ghaw-") as scratch:
         events_file = Path(scratch) / "events.ndjson"
@@ -128,6 +144,7 @@ def load_hour(connection: duckdb.DuckDBPyConnection, hour: ArchiveHour, path: Pa
                         duplicates += 1
                         continue
                     seen_ids.add(item.event_id)
+                    drift.observe(item)
                     out.write(json.dumps(_event_row(item)) + "\n")
                     events_loaded += 1
                 else:
@@ -147,11 +164,12 @@ def load_hour(connection: duckdb.DuckDBPyConnection, hour: ArchiveHour, path: Pa
             events_loaded=events_loaded,
             lines_quarantined=len(rejected_rows),
             duplicates_dropped=duplicates,
+            drift=tuple(drift.findings),
         )
 
         connection.execute("BEGIN")
         try:
-            for table in ("raw.events", "raw.quarantine", "raw.load_log"):
+            for table in _HOUR_TABLES:
                 connection.execute(f"DELETE FROM {table} WHERE source_hour = ?", [hour.start])  # noqa: S608
             if events_loaded:
                 connection.execute(
@@ -184,6 +202,23 @@ def load_hour(connection: duckdb.DuckDBPyConnection, hour: ArchiveHour, path: Pa
                         for row in rejected_rows
                     ],
                 )
+            if result.drift:
+                connection.executemany(
+                    "INSERT INTO raw.schema_drift VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        [
+                            hour.start,
+                            finding.kind,
+                            finding.event_type,
+                            finding.field,
+                            finding.occurrences,
+                            finding.example_event_id,
+                            run_id,
+                            loaded_at,
+                        ]
+                        for finding in result.drift
+                    ],
+                )
             connection.execute(
                 "INSERT INTO raw.load_log VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 [
@@ -210,3 +245,11 @@ def load_hour(connection: duckdb.DuckDBPyConnection, hour: ArchiveHour, path: Pa
             connection.execute("ROLLBACK")
             raise
     return result
+
+
+def loaded_hours(connection: duckdb.DuckDBPyConnection) -> set[ArchiveHour]:
+    """Hours that have a completed load on record."""
+    rows = connection.execute(
+        "SELECT DISTINCT strftime(source_hour AT TIME ZONE 'UTC', '%Y-%m-%d-%H') FROM raw.load_log"
+    ).fetchall()
+    return {ArchiveHour.parse(row[0]) for row in rows}

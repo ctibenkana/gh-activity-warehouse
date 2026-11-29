@@ -1,4 +1,4 @@
-"""Command line: `ghaw ingest --hour 2026-11-25-15`."""
+"""Command line for the warehouse: ingest one hour, backfill a range, show status."""
 
 from __future__ import annotations
 
@@ -9,30 +9,41 @@ import tempfile
 import time
 from pathlib import Path
 
-from ghaw.hours import ArchiveHour
+import duckdb
+
+from ghaw.hours import ArchiveHour, hours_between
 from ghaw.source import HourNotPublishedError, download_hour
-from ghaw.warehouse import connect, load_hour
+from ghaw.warehouse import LoadResult, connect, load_hour, loaded_hours
 
 DEFAULT_DATABASE = "data/warehouse.duckdb"
+DEFAULT_MAX_HOURS = 31 * 24
+
+
+def _download_and_load(connection: duckdb.DuckDBPyConnection, hour: ArchiveHour) -> LoadResult:
+    with tempfile.TemporaryDirectory(prefix="ghaw-download-") as scratch:
+        return load_hour(connection, hour, download_hour(hour, Path(scratch)))
+
+
+def _print_drift(result: LoadResult) -> None:
+    for finding in result.drift:
+        subject = ".".join(part for part in (finding.event_type, finding.field) if part)
+        print(f"  drift: {finding.kind} {subject} ({finding.occurrences} events)")
 
 
 def _ingest(arguments: argparse.Namespace) -> int:
     hour = ArchiveHour.parse(arguments.hour)
     started = time.monotonic()
-    with tempfile.TemporaryDirectory(prefix="ghaw-download-") as scratch:
+    connection = connect(arguments.database)
+    try:
         if arguments.file is not None:
-            path = Path(arguments.file)
+            result = load_hour(connection, hour, Path(arguments.file))
         else:
-            try:
-                path = download_hour(hour, Path(scratch))
-            except HourNotPublishedError as error:
-                print(f"error: {error}", file=sys.stderr)
-                return 2
-        connection = connect(arguments.database)
-        try:
-            result = load_hour(connection, hour, path)
-        finally:
-            connection.close()
+            result = _download_and_load(connection, hour)
+    except HourNotPublishedError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    finally:
+        connection.close()
     seconds = time.monotonic() - started
 
     print(f"hour                {result.hour}")
@@ -41,26 +52,153 @@ def _ingest(arguments: argparse.Namespace) -> int:
     print(f"events loaded       {result.events_loaded}")
     print(f"lines quarantined   {result.lines_quarantined}")
     print(f"duplicates dropped  {result.duplicates_dropped}")
+    print(f"drift findings      {len(result.drift)}")
     print(f"reconciles          {'yes' if result.reconciles else 'NO'}")
     print(f"seconds             {seconds:.1f}")
+    _print_drift(result)
     return 0 if result.reconciles else 1
+
+
+def _backfill(arguments: argparse.Namespace) -> int:
+    hours = list(
+        hours_between(ArchiveHour.parse(arguments.first), ArchiveHour.parse(arguments.last))
+    )
+    if len(hours) > arguments.max_hours:
+        print(
+            f"error: {len(hours)} hours requested, more than --max-hours {arguments.max_hours}",
+            file=sys.stderr,
+        )
+        return 2
+
+    connection = connect(arguments.database)
+    counts = {"loaded": 0, "skipped": 0, "not published": 0, "failed": 0}
+    events = 0
+    started = time.monotonic()
+    try:
+        already = loaded_hours(connection) if arguments.only_missing else set()
+        for hour in hours:
+            if hour in already:
+                counts["skipped"] += 1
+                continue
+            try:
+                result = _download_and_load(connection, hour)
+            except HourNotPublishedError:
+                counts["not published"] += 1
+                print(f"{hour.name:<14} not published")
+                continue
+            except Exception as error:
+                # One bad hour must not stop the rest; it is reported and the
+                # command exits non-zero so a scheduler sees the failure.
+                counts["failed"] += 1
+                print(f"{hour.name:<14} FAILED: {type(error).__name__}: {error}")
+                continue
+            if not result.reconciles:
+                counts["failed"] += 1
+                print(f"{hour.name:<14} FAILED: counts do not reconcile")
+                continue
+            counts["loaded"] += 1
+            events += result.events_loaded
+            print(
+                f"{hour.name:<14} loaded {result.events_loaded:>8} events, "
+                f"{result.lines_quarantined} quarantined, "
+                f"{result.duplicates_dropped} duplicates, {len(result.drift)} drift"
+            )
+            _print_drift(result)
+    finally:
+        connection.close()
+
+    summary = ", ".join(f"{count} {label}" for label, count in counts.items())
+    print(f"\n{len(hours)} hours: {summary}; {events} events in {time.monotonic() - started:.0f} s")
+    return 1 if counts["failed"] else 0
+
+
+def _status(arguments: argparse.Namespace) -> int:
+    if not arguments.database.startswith("md:") and not Path(arguments.database).exists():
+        print(f"no warehouse at {arguments.database}")
+        return 0
+    connection = connect(arguments.database)
+    try:
+        done = sorted(loaded_hours(connection))
+        if not done:
+            print("no hours loaded")
+            return 0
+        totals = connection.execute(
+            "SELECT sum(lines_read), sum(events_loaded), sum(lines_quarantined), "
+            "sum(duplicates_dropped) FROM raw.load_log"
+        ).fetchone()
+        assert totals is not None
+        gaps = [hour for hour in hours_between(done[0], done[-1]) if hour not in set(done)]
+        drift = connection.execute(
+            """
+            SELECT kind, coalesce(event_type, ''), coalesce(field, ''), count(*), sum(occurrences),
+                   strftime(min(source_hour) AT TIME ZONE 'UTC', '%Y-%m-%d-%H')
+            FROM raw.schema_drift GROUP BY 1, 2, 3 ORDER BY 6, 1, 2, 3
+            """
+        ).fetchall()
+    finally:
+        connection.close()
+
+    print(f"hours loaded        {len(done)} ({done[0]} to {done[-1]})")
+    print(f"hours missing       {len(gaps)}")
+    for hour in gaps[:20]:
+        print(f"  {hour}")
+    if len(gaps) > 20:
+        print(f"  ... and {len(gaps) - 20} more")
+    print(f"lines read          {totals[0]}")
+    print(f"events loaded       {totals[1]}")
+    print(f"lines quarantined   {totals[2]}")
+    print(f"duplicates dropped  {totals[3]}")
+    print(f"drift findings      {len(drift)}")
+    for kind, event_type, field, hour_count, occurrences, first_seen in drift:
+        subject = ".".join(part for part in (event_type, field) if part)
+        print(
+            f"  {kind} {subject}: {occurrences} events in {hour_count} hours, "
+            f"first seen {ArchiveHour.parse(first_seen)}"
+        )
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ghaw", description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
-
-    ingest = commands.add_parser("ingest", help="load one UTC hour of GitHub events")
-    ingest.add_argument(
-        "--hour", required=True, help="UTC hour as YYYY-MM-DD-H, e.g. 2026-11-25-15"
-    )
-    ingest.add_argument("--file", help="load this local .json.gz instead of downloading")
-    ingest.add_argument(
+    database = argparse.ArgumentParser(add_help=False)
+    database.add_argument(
         "--database",
         default=os.environ.get("GHAW_DATABASE", DEFAULT_DATABASE),
         help=f"DuckDB file (default: $GHAW_DATABASE or {DEFAULT_DATABASE})",
     )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    ingest = commands.add_parser(
+        "ingest", parents=[database], help="load one UTC hour of GitHub events"
+    )
+    ingest.add_argument(
+        "--hour", required=True, help="UTC hour as YYYY-MM-DD-H, e.g. 2026-11-25-15"
+    )
+    ingest.add_argument("--file", help="load this local .json.gz instead of downloading")
     ingest.set_defaults(run=_ingest)
+
+    backfill = commands.add_parser(
+        "backfill", parents=[database], help="load every hour in a range, both ends included"
+    )
+    backfill.add_argument("--from", dest="first", required=True, help="first hour, YYYY-MM-DD-H")
+    backfill.add_argument("--to", dest="last", required=True, help="last hour, YYYY-MM-DD-H")
+    backfill.add_argument(
+        "--only-missing",
+        action="store_true",
+        help="skip hours that already have a load on record (default: reload them)",
+    )
+    backfill.add_argument(
+        "--max-hours",
+        type=int,
+        default=DEFAULT_MAX_HOURS,
+        help=f"refuse larger ranges, as a guard against typos (default: {DEFAULT_MAX_HOURS})",
+    )
+    backfill.set_defaults(run=_backfill)
+
+    status = commands.add_parser(
+        "status", parents=[database], help="what is loaded, what is missing, what has drifted"
+    )
+    status.set_defaults(run=_status)
 
     arguments = parser.parse_args(argv)
     return int(arguments.run(arguments))

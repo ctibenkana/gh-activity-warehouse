@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 _HOUR_PATTERN = re.compile(r"^(\d{4})-(\d{2})-(\d{2})-(\d{1,2})$")
 
@@ -30,3 +31,13 @@ class ArchiveHour:
 
     def __str__(self) -> str:
         return self.name
+
+
+def hours_between(first: ArchiveHour, last: ArchiveHour) -> Iterator[ArchiveHour]:
+    """Every hour from `first` to `last`, both included."""
+    if last < first:
+        raise ValueError(f"range ends before it starts: {first} to {last}")
+    current = first.start
+    while current <= last.start:
+        yield ArchiveHour(current)
+        current += timedelta(hours=1)
