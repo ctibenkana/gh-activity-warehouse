@@ -1,6 +1,6 @@
 # Requirements map
 
-This project was scoped from twelve data engineering job adverts collected in November 2026 (eleven senior, one mid-level pair counted once). Their requirements were tallied, and the most common ones decided what was built. This page shows each requirement, how many of the twelve adverts name it, and where in the repository it is demonstrated, or that it is not.
+This project was scoped from twelve data engineering job adverts collected in November 2026, most of them for senior roles. Their requirements were tallied, and the most common ones decided what was built. This page shows each requirement, how many of the twelve adverts name it, and where in the repository it is demonstrated, or that it is not.
 
 Adverts: OKX, Nansen, Mode Mobile, Proxify, Gemini, Discord, Sezzle, Roam (via Arc), StellarTech, Aspire, Supabase, Softgic.
 
