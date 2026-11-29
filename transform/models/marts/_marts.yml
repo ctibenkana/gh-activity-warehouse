@@ -1,0 +1,108 @@
+version: 2
+
+models:
+  - name: dim_date
+    description: One row per calendar day (UTC) covered by the events.
+    columns:
+      - name: date_key
+        data_tests: [unique, not_null]
+
+  - name: dim_actor
+    description: One row per GitHub account, with its most recent login.
+    columns:
+      - name: actor_id
+        data_tests: [unique, not_null]
+      - name: is_bot
+        data_tests: [not_null]
+
+  - name: dim_repository
+    description: >
+      One row per version of a repository. A new version starts when the name
+      changes, so activity before a rename stays attached to the old name.
+    columns:
+      - name: repository_key
+        description: Identifies one version of one repository.
+        data_tests: [unique, not_null]
+      - name: repo_id
+        description: GitHub's identifier, the same across all versions.
+        data_tests: [not_null]
+      - name: valid_from
+        data_tests: [not_null]
+      - name: is_current
+        data_tests: [not_null]
+
+  - name: fact_events
+    description: One row per GitHub event.
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+      - name: date_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+      - name: actor_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_actor')
+                field: actor_id
+      - name: repository_key
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_repository')
+                field: repository_key
+
+  - name: repo_daily_activity
+    description: One row per repository per day.
+    columns:
+      - name: repo_id
+        data_tests: [not_null]
+      - name: date_key
+        data_tests: [not_null]
+
+  - name: trending_repositories
+    description: The 100 repositories that gained the most stars each week.
+    columns:
+      - name: repo_id
+        data_tests: [not_null]
+      - name: star_rank
+        data_tests: [not_null]
+
+unit_tests:
+  - name: dim_repository_starts_a_new_version_on_rename
+    model: dim_repository
+    given:
+      - input: ref('stg_events')
+        rows:
+          - {event_id: "1", repo_id: 9, repo_name: ada/old, created_at_utc: "2026-11-25 10:00:00"}
+          - {event_id: "2", repo_id: 9, repo_name: ada/old, created_at_utc: "2026-11-25 11:00:00"}
+          - {event_id: "3", repo_id: 9, repo_name: ada/new, created_at_utc: "2026-11-25 12:00:00"}
+          - {event_id: "4", repo_id: 9, repo_name: ada/new, created_at_utc: "2026-11-25 13:00:00"}
+          - {event_id: "5", repo_id: 9, repo_name: org/new, created_at_utc: "2026-11-25 14:00:00"}
+          - {event_id: "6", repo_id: 7, repo_name: bob/solo, created_at_utc: "2026-11-25 09:00:00"}
+    expect:
+      rows:
+        - {repo_id: 7, repo_name: bob/solo, owner_login: bob, repository_name: solo, version_number: 1, valid_from: "2026-11-25 09:00:00", valid_to: null, is_current: true}
+        - {repo_id: 9, repo_name: ada/old, owner_login: ada, repository_name: old, version_number: 1, valid_from: "2026-11-25 10:00:00", valid_to: "2026-11-25 12:00:00", is_current: false}
+        - {repo_id: 9, repo_name: ada/new, owner_login: ada, repository_name: new, version_number: 2, valid_from: "2026-11-25 12:00:00", valid_to: "2026-11-25 14:00:00", is_current: false}
+        - {repo_id: 9, repo_name: org/new, owner_login: org, repository_name: new, version_number: 3, valid_from: "2026-11-25 14:00:00", valid_to: null, is_current: true}
+
+  - name: dim_repository_treats_a_name_that_comes_back_as_a_new_version
+    model: dim_repository
+    given:
+      - input: ref('stg_events')
+        rows:
+          - {event_id: "1", repo_id: 9, repo_name: ada/a, created_at_utc: "2026-11-25 10:00:00"}
+          - {event_id: "2", repo_id: 9, repo_name: ada/b, created_at_utc: "2026-11-25 11:00:00"}
+          - {event_id: "3", repo_id: 9, repo_name: ada/a, created_at_utc: "2026-11-25 12:00:00"}
+    expect:
+      rows:
+        - {repo_id: 9, repo_name: ada/a, version_number: 1}
+        - {repo_id: 9, repo_name: ada/b, version_number: 2}
+        - {repo_id: 9, repo_name: ada/a, version_number: 3}

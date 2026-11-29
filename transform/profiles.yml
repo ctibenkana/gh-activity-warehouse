@@ -1,0 +1,11 @@
+# The warehouse location comes from the environment so the same project runs
+# locally, in CI and later against other warehouses. `ghaw transform` sets it.
+ghaw:
+  target: duckdb
+  outputs:
+    duckdb:
+      type: duckdb
+      path: "{{ env_var('GHAW_DATABASE') }}"
+      threads: 2
+      settings:
+        TimeZone: UTC

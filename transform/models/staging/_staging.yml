@@ -1,0 +1,93 @@
+version: 2
+
+models:
+  - name: stg_events
+    description: One row per GitHub event, with duplicates across hourly files removed.
+    columns:
+      - name: event_id
+        description: GitHub's identifier for the event.
+        data_tests: [unique, not_null]
+      - name: event_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - CommitCommentEvent
+                  - CreateEvent
+                  - DeleteEvent
+                  - DiscussionEvent
+                  - ForkEvent
+                  - GollumEvent
+                  - IssueCommentEvent
+                  - IssuesEvent
+                  - MemberEvent
+                  - PublicEvent
+                  - PullRequestEvent
+                  - PullRequestReviewCommentEvent
+                  - PullRequestReviewEvent
+                  - PushEvent
+                  - ReleaseEvent
+                  - WatchEvent
+              # A new event type is recorded as drift at load time and must not
+              # block the models; it shows here as a warning until it is mapped.
+              config:
+                severity: warn
+      - name: created_at_utc
+        data_tests: [not_null]
+      - name: is_bot_actor
+        description: True when the login ends in "[bot]" or is in the known_bot_logins seed.
+        data_tests: [not_null]
+      - name: is_pull_request_merged
+        data_tests: [not_null]
+
+unit_tests:
+  - name: stg_events_keeps_the_earliest_copy_of_a_repeated_event
+    model: stg_events
+    given:
+      - input: ref('known_bot_logins')
+        rows: []
+      - input: source('raw', 'events')
+        rows:
+          - {event_id: "1", event_type: WatchEvent, payload: '{"action":"started"}', created_at: "2026-11-25 15:59:59+00", actor_id: 1, actor_login: ada, repo_id: 9, repo_name: a/b, source_hour: "2026-11-25 15:00:00+00", loaded_at: "2026-11-26 00:00:00+00"}
+          - {event_id: "1", event_type: WatchEvent, payload: '{"action":"started"}', created_at: "2026-11-25 15:59:59+00", actor_id: 1, actor_login: ada, repo_id: 9, repo_name: a/b, source_hour: "2026-11-25 16:00:00+00", loaded_at: "2026-11-26 00:00:00+00"}
+    expect:
+      rows:
+        - {event_id: "1", source_hour_utc: "2026-11-25 15:00:00"}
+
+  - name: stg_events_recognises_both_ways_github_reports_a_merge
+    model: stg_events
+    given:
+      - input: ref('known_bot_logins')
+        rows: []
+      - input: source('raw', 'events')
+        rows:
+          - {event_id: "1", event_type: PullRequestEvent, payload: '{"action":"merged"}', created_at: "2026-11-25 15:00:00+00", actor_id: 1, repo_id: 9, repo_name: a/b, source_hour: "2026-11-25 15:00:00+00", loaded_at: "2026-11-26 00:00:00+00"}
+          - {event_id: "2", event_type: PullRequestEvent, payload: '{"action":"closed","pull_request":{"merged":true}}', created_at: "2023-06-14 15:00:00+00", actor_id: 1, repo_id: 9, repo_name: a/b, source_hour: "2023-06-14 15:00:00+00", loaded_at: "2026-11-26 00:00:00+00"}
+          - {event_id: "3", event_type: PullRequestEvent, payload: '{"action":"closed","pull_request":{"merged":false}}', created_at: "2023-06-14 15:00:00+00", actor_id: 1, repo_id: 9, repo_name: a/b, source_hour: "2023-06-14 15:00:00+00", loaded_at: "2026-11-26 00:00:00+00"}
+          - {event_id: "4", event_type: PublicEvent, payload: '{}', created_at: "2026-11-25 15:00:00+00", actor_id: 1, repo_id: 9, repo_name: a/b, source_hour: "2026-11-25 15:00:00+00", loaded_at: "2026-11-26 00:00:00+00"}
+    expect:
+      rows:
+        - {event_id: "1", is_pull_request_merged: true}
+        - {event_id: "2", is_pull_request_merged: true}
+        - {event_id: "3", is_pull_request_merged: false}
+        - {event_id: "4", is_pull_request_merged: false}
+
+  - name: stg_events_flags_bots_and_uses_utc_dates
+    model: stg_events
+    given:
+      - input: ref('known_bot_logins')
+        rows:
+          - {actor_login: Copilot}
+      - input: source('raw', 'events')
+        rows:
+          - {event_id: "1", event_type: WatchEvent, payload: '{}', created_at: "2026-11-25 23:30:00+00", actor_id: 1, actor_login: "dependabot[bot]", repo_id: 9, repo_name: a/b, source_hour: "2026-11-25 23:00:00+00", loaded_at: "2026-11-26 00:00:00+00"}
+          - {event_id: "2", event_type: WatchEvent, payload: '{}', created_at: "2026-11-26 02:30:00+03", actor_id: 2, actor_login: Copilot, repo_id: 9, repo_name: a/b, source_hour: "2026-11-25 23:00:00+00", loaded_at: "2026-11-26 00:00:00+00"}
+          - {event_id: "3", event_type: WatchEvent, payload: '{}', created_at: "2026-11-25 23:30:00+00", actor_id: 3, actor_login: ada, repo_id: 9, repo_name: a/b, source_hour: "2026-11-25 23:00:00+00", loaded_at: "2026-11-26 00:00:00+00"}
+          - {event_id: "4", event_type: WatchEvent, payload: '{}', created_at: "2026-11-25 23:30:00+00", actor_id: 4, repo_id: 9, repo_name: a/b, source_hour: "2026-11-25 23:00:00+00", loaded_at: "2026-11-26 00:00:00+00"}
+    expect:
+      rows:
+        - {event_id: "1", is_bot_actor: true, event_date: "2026-11-25"}
+        - {event_id: "2", is_bot_actor: true, event_date: "2026-11-25"}
+        - {event_id: "3", is_bot_actor: false, event_date: "2026-11-25"}
+        - {event_id: "4", is_bot_actor: false, event_date: "2026-11-25"}

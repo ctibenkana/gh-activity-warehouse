@@ -1,4 +1,4 @@
-"""Command line for the warehouse: ingest one hour, backfill a range, show status."""
+"""Command line for the warehouse: ingest, backfill, transform, status."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import duckdb
 
 from ghaw.hours import ArchiveHour, hours_between
 from ghaw.source import HourNotPublishedError, download_hour
+from ghaw.transform import DEFAULT_PROJECT_DIR, run_dbt
 from ghaw.warehouse import LoadResult, connect, load_hour, loaded_hours
 
 DEFAULT_DATABASE = "data/warehouse.duckdb"
@@ -158,6 +159,10 @@ def _status(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _transform(arguments: argparse.Namespace) -> int:
+    return run_dbt(arguments.database, Path(arguments.project_dir))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ghaw", description=__doc__)
     database = argparse.ArgumentParser(add_help=False)
@@ -194,6 +199,16 @@ def main(argv: list[str] | None = None) -> int:
         help=f"refuse larger ranges, as a guard against typos (default: {DEFAULT_MAX_HOURS})",
     )
     backfill.set_defaults(run=_backfill)
+
+    transform = commands.add_parser(
+        "transform", parents=[database], help="build and test the dbt models on the warehouse"
+    )
+    transform.add_argument(
+        "--project-dir",
+        default=DEFAULT_PROJECT_DIR,
+        help=f"dbt project directory (default: {DEFAULT_PROJECT_DIR})",
+    )
+    transform.set_defaults(run=_transform)
 
     status = commands.add_parser(
         "status", parents=[database], help="what is loaded, what is missing, what has drifted"

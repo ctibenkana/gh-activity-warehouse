@@ -1,0 +1,20 @@
+version: 2
+
+sources:
+  - name: raw
+    description: Tables written by `ghaw ingest` and `ghaw backfill`, one hour at a time.
+    schema: raw
+    tables:
+      - name: events
+        description: One row per GitHub event per source hour, as received.
+        columns:
+          - name: event_id
+            data_tests: [not_null]
+          - name: source_hour
+            data_tests: [not_null]
+      - name: load_log
+        description: One row per loaded hour, with the counts used for reconciliation.
+      - name: quarantine
+        description: Lines that could not be used, with the reason.
+      - name: schema_drift
+        description: New event types and fields seen at the source.

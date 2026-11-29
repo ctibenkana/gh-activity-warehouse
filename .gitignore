@@ -7,3 +7,7 @@ __pycache__/
 data/
 *.duckdb
 *.duckdb.wal
+transform/target/
+transform/logs/
+transform/dbt_packages/
+transform/.user.yml

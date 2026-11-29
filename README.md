@@ -2,7 +2,7 @@
 
 A data pipeline that loads public GitHub activity from [GH Archive](https://www.gharchive.org/) into a warehouse, one UTC hour at a time, and accounts for every record it reads.
 
-**Status: early.** Loading works: single hours and ranges can be downloaded, validated and loaded, repeatedly and safely, and changes in the source are recorded. Modelling, scheduling, published data quality and the public dashboard are planned below and not built yet.
+**Status: early.** Loading and modelling work: hours can be loaded repeatedly and safely, changes in the source are recorded, and dbt builds a tested star schema on top. Scheduling, published data quality and the public dashboard are planned below and not built yet.
 
 ## What works today
 
@@ -14,7 +14,8 @@ $ uv run ghaw backfill --from 2026-11-28-0 --to 2026-11-28-23
 ...
 24 hours: 24 loaded, 0 skipped, 0 not published, 0 failed; 106847 events in 92 s
 
-$ uv run ghaw status
+$ uv run ghaw transform                        # build and test the dbt models
+uv run ghaw status
 hours loaded        27 (2026-11-28-0 to 2026-11-29-2)
 hours missing       0
 lines read          119827
@@ -30,14 +31,23 @@ drift findings      0
 - **Backfills survive bad hours.** A range is loaded hour by hour; a failed hour is reported and the rest continue. Hours the source never published are listed as missing.
 - **Source changes are noticed.** New event types and new fields are recorded in `raw.schema_drift` against a reviewed baseline, and the events are still loaded.
 
-## Raw layer
+## Layers
 
-| Table | One row per | Purpose |
+| Layer | Tables | Built by |
 |---|---|---|
-| `raw.events` | GitHub event | The event as received; `payload` kept as JSON |
-| `raw.quarantine` | Rejected line | Reason and original text, for inspection |
-| `raw.schema_drift` | New event type or field, per hour | What changed at the source, with a count and an example |
-| `raw.load_log` | Loaded hour | Counts for reconciliation |
+| `raw` | `events`, `quarantine`, `schema_drift`, `load_log` | `ghaw ingest`, `ghaw backfill` |
+| `staging` | `stg_events`: one row per event, cleaned; merge and bot rules defined once | dbt |
+| `marts` | `fact_events`, `dim_date`, `dim_actor`, `dim_repository`, `repo_daily_activity`, `trending_repositories` | dbt |
+
+`dim_repository` keeps history: a repository that is renamed gets a new version, and events stay attached to the name they happened under. In one real day, 43 repositories changed name.
+
+```console
+$ uv run ghaw transform
+...
+Done. PASS=47 WARN=0 ERROR=0 SKIP=0 TOTAL=47
+```
+
+The 47 are 8 models and seeds, 34 data tests and 5 unit tests. They include checks that the fact table has exactly as many rows as the raw layer has distinct events, and that the daily summary adds up to the fact.
 
 ## Run it
 
@@ -47,6 +57,7 @@ Requires [uv](https://docs.astral.sh/uv/) and Python 3.13.
 uv sync
 uv run ghaw ingest --hour 2026-11-25-15      # one hour, about 5 MB
 uv run ghaw backfill --from 2026-11-28-0 --to 2026-11-28-23
+uv run ghaw transform                        # build and test the dbt models
 uv run ghaw status
 uv run pytest
 ```
@@ -59,7 +70,7 @@ The warehouse is a DuckDB file at `data/warehouse.duckdb` (override with `--data
 |---|---|
 | 1 | Ingest one hour end to end (done) |
 | 2 | Backfill a range of hours, schema drift detection (done) |
-| 3 | dbt models: staging and a star schema, with tests |
+| 3 | dbt models: staging and a star schema, with tests (done) |
 | 4 | Airflow workflow and a daily scheduled run |
 | 5 | Public dashboard and data-quality report |
 | 6 | Incremental models, late data, retention, alerts |
