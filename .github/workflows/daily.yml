@@ -1,0 +1,82 @@
+name: daily
+
+# Runs the Airflow DAG once a day, in a single process, with no Airflow server.
+# See docs/design-notes/04-airflow-and-the-daily-run.md.
+
+on:
+  schedule:
+    - cron: "30 2 * * *" # 02:30 UTC, the same schedule the DAG declares
+  workflow_dispatch:
+    inputs:
+      logical_date:
+        description: "Run as if on this date (YYYY-MM-DD); the day before it is loaded. Default: today (UTC)."
+        required: false
+
+permissions:
+  contents: read
+
+# One run at a time: two runs would write to the same warehouse.
+concurrency:
+  group: daily
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      AIRFLOW_HOME: ${{ runner.temp }}/airflow
+      AIRFLOW__CORE__DAGS_FOLDER: ${{ github.workspace }}/orchestration/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      GHAW_DATABASE: ${{ github.workspace }}/data/warehouse.duckdb
+      LOGICAL_DATE: ${{ inputs.logical_date }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      - name: Install the pipeline and, separately, Airflow
+        run: |
+          uv sync --locked
+          uv sync --locked --project orchestration
+
+      # Interim storage: the warehouse file travels between runs in the Actions
+      # cache. If the cache is ever lost, the run starts empty and the DAG's
+      # gap-filling step reloads the last three days.
+      - name: Restore the warehouse from the previous run
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/warehouse.duckdb
+          key: warehouse-${{ github.run_id }}
+          restore-keys: warehouse-
+
+      - name: Run the DAG
+        run: |
+          date="${LOGICAL_DATE:-$(date -u +%F)}"
+          if ! [[ "$date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "logical_date must be YYYY-MM-DD" >&2
+            exit 2
+          fi
+          cd orchestration
+          uv run airflow db migrate
+          uv run airflow dags test ghaw_daily "$date"
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '### Warehouse after this run'
+            echo '```'
+            uv run ghaw status
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Saved even when a later task failed: every hour that did load was
+      # committed as a whole, so what is in the file is always consistent.
+      - name: Save the warehouse for the next run
+        if: always() && hashFiles('data/warehouse.duckdb') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/warehouse.duckdb
+          key: warehouse-${{ github.run_id }}

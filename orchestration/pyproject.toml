@@ -1,0 +1,18 @@
+[project]
+name = "ghaw-orchestration"
+version = "0.1.0"
+description = "Airflow environment for gh-activity-warehouse. Kept apart from the pipeline's own dependencies."
+requires-python = ">=3.13"
+dependencies = [
+    "apache-airflow>=3.4.0",
+]
+
+[tool.uv]
+package = false
+# Same two-week rule as the main project.
+exclude-newer = "2026-11-15T00:00:00Z"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
