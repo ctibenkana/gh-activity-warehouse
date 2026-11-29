@@ -4,7 +4,7 @@ A data pipeline that loads public GitHub activity from [GH Archive](https://www.
 
 **Live:** [dashboard](https://ctibenkana.github.io/gh-activity-warehouse/) · [data quality](https://ctibenkana.github.io/gh-activity-warehouse/quality.html), rebuilt by the daily run.
 
-**Status:** loading, modelling, the daily run, published pages, incremental history, retention and alerts work. A Spark benchmark and a Snowflake target are next.
+**Status:** all planned steps but one are done. The exception is running the same models on Snowflake, which has not been started. What the project does and does not demonstrate is listed in the [requirements map](docs/requirements-map.md).
 
 ## What works today
 
@@ -54,7 +54,7 @@ $ uv run ghaw transform
 Done. PASS=53 WARN=0 ERROR=0 SKIP=0 TOTAL=53
 ```
 
-The 53 are 9 models and seeds, 39 data tests and 5 unit tests. They include checks that the fact table has exactly as many rows as the raw layer has distinct events, and that the daily summary adds up to the fact.
+The 53 are 9 models and seeds, 39 data tests and 5 unit tests. They include checks that every event in the raw layer is in the fact table, that the fact table has exactly one row per event, and that the daily summary adds up to the fact.
 
 ## Daily run
 
@@ -72,6 +72,16 @@ Each run ends by writing two pages to GitHub Pages:
 - **Data quality:** seven checks (freshness, completeness, reconciliation, quarantine rate, schema drift, volume, model tests) with their results, plus loads by day, quarantine reasons and drift.
 
 The quality page is published even when the run fails, so it shows the failure and not yesterday's good result.
+
+## Benchmark
+
+The daily feed is small, so volume is shown separately. The same aggregation was run with DuckDB and with Spark over one full day of March 2025 data on a 4-core GitHub runner:
+
+| Input | DuckDB 2.0.0 | Spark 4.3.0 | Agreement |
+|---|---|---|---|
+| 24 files, 2.93 GB compressed, 6,005,190 events | 47.7 s | 64.5 s | Identical totals |
+
+One run each, so the gap is not a ranking. [Design note 7](docs/design-notes/07-spark-benchmark.md) explains what this does and does not show.
 
 ## Run it
 
@@ -100,8 +110,8 @@ The warehouse is a DuckDB file at `data/warehouse.duckdb` (override with `--data
 | 4 | Airflow workflow and a daily scheduled run (done) |
 | 5 | Public dashboard and data-quality report (done) |
 | 6 | Incremental models, late data, retention, alerts (done) |
-| 7 | Spark benchmark over months of history |
-| 8 | The same dbt project on Snowflake |
+| 7 | Spark benchmark on a full-size day (done; one day, not months) |
+| 8 | The same dbt project on Snowflake (not started) |
 
 Design notes, one per step, are in [docs/design-notes](docs/design-notes).
 
