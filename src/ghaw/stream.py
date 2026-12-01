@@ -39,6 +39,7 @@ from confluent_kafka import (
 from confluent_kafka.admin import AdminClient
 from confluent_kafka.cimpl import NewTopic
 
+from ghaw.live import Fetch, LiveResult, http_fetch, run_live
 from ghaw.parse import MAX_STORED_LINE_CHARS, Event, parse_line
 
 DEFAULT_BOOTSTRAP = "localhost:9092"
@@ -46,6 +47,10 @@ DEFAULT_TOPIC = "github.events"
 DEFAULT_GROUP = "ghaw-warehouse"
 DEFAULT_PARTITIONS = 3
 SOURCE_HEADER = "source"
+LIVE_SOURCE = "github-api"
+# A live session uses a topic of its own: its broker is new each time, so a
+# position stored for an earlier broker's topic would be wrong for it.
+LIVE_TOPIC_PREFIX = "github.events.live."
 
 _SCHEMA = """
 CREATE SCHEMA IF NOT EXISTS stream;
@@ -99,6 +104,21 @@ CREATE TABLE IF NOT EXISTS stream.batches (
     duplicates        BIGINT NOT NULL,
     dead_letters      BIGINT NOT NULL,
     consumed_at       TIMESTAMPTZ NOT NULL
+);
+
+-- One row each time the consumer ran to its end.
+CREATE TABLE IF NOT EXISTS stream.consumer_runs (
+    kafka_topic       VARCHAR NOT NULL,
+    consumer_group    VARCHAR NOT NULL,
+    started_at        TIMESTAMPTZ NOT NULL,
+    finished_at       TIMESTAMPTZ NOT NULL,
+    batches           BIGINT NOT NULL,
+    messages          BIGINT NOT NULL,
+    already_applied   BIGINT NOT NULL,
+    events_inserted   BIGINT NOT NULL,
+    duplicates        BIGINT NOT NULL,
+    dead_letters      BIGINT NOT NULL,
+    messages_waiting  BIGINT NOT NULL
 );
 """
 
@@ -339,6 +359,41 @@ def compare_with_batch(
     return Comparison(int(row[0]), int(row[1]), int(row[2]), int(row[3]))
 
 
+@dataclass(frozen=True)
+class StreamPruneResult:
+    cutoff: datetime | None
+    events_deleted: int
+
+
+def prune_stream(connection: duckdb.DuckDBPyConnection, keep_days: int) -> StreamPruneResult:
+    """Delete streamed events, dead letters and positions older than `keep_days`.
+
+    "Older" is measured from the newest streamed event, not from the clock, as
+    in the batch layer. Positions of topics that old belong to brokers that no
+    longer exist. Batch and consumer-run records are small and are kept.
+    """
+    if keep_days < 1:
+        raise ValueError("keep_days must be at least 1")
+    row = connection.execute(
+        "SELECT max(consumed_at) - to_days(?) FROM stream.events", [keep_days]
+    ).fetchone()
+    cutoff = row[0] if row else None
+    if cutoff is None:
+        return StreamPruneResult(None, 0)
+    connection.execute("BEGIN")
+    try:
+        events = connection.execute(
+            "DELETE FROM stream.events WHERE consumed_at < ? RETURNING 1", [cutoff]
+        ).fetchall()
+        connection.execute("DELETE FROM stream.dead_letters WHERE consumed_at < ?", [cutoff])
+        connection.execute("DELETE FROM stream.offsets WHERE updated_at < ?", [cutoff])
+        connection.execute("COMMIT")
+    except BaseException:
+        connection.execute("ROLLBACK")
+        raise
+    return StreamPruneResult(cutoff, len(events))
+
+
 # --- Kafka -----------------------------------------------------------------
 
 
@@ -372,57 +427,86 @@ class ProduceResult:
     seconds: float
 
 
+class _Sender:
+    """Sends lines to one topic and checks at the end that every one arrived."""
+
+    def __init__(self, bootstrap: str, topic: str, source: str) -> None:
+        self.topic = topic
+        self.sent = 0
+        self._failures: list[str] = []
+        self._headers: list[tuple[str, str | bytes | None]] = [(SOURCE_HEADER, source.encode())]
+        self._producer = Producer(
+            {
+                "bootstrap.servers": bootstrap,
+                # Retries cannot create duplicates or reorder a partition.
+                "enable.idempotence": True,
+                "acks": "all",
+                "linger.ms": 50,
+                "compression.type": "lz4",
+            }
+        )
+
+    def _delivered(self, error: KafkaError | None, _message: Message) -> None:
+        if error is not None:
+            self._failures.append(str(error))
+
+    def send(self, text: str) -> None:
+        while True:
+            try:
+                self._producer.produce(
+                    self.topic,
+                    value=text.encode("utf-8"),
+                    key=partition_key(text),
+                    headers=self._headers,
+                    on_delivery=self._delivered,
+                )
+                break
+            except BufferError:
+                # The local queue is full: let deliveries drain, then retry.
+                self._producer.poll(1.0)
+        self._producer.poll(0)
+        self.sent += 1
+
+    def finish(self) -> None:
+        undelivered = self._producer.flush(120)
+        if undelivered or self._failures:
+            detail = self._failures[0] if self._failures else "timed out"
+            raise RuntimeError(
+                f"{undelivered + len(self._failures)} of {self.sent} messages "
+                f"not delivered: {detail}"
+            )
+
+
 def produce_file(bootstrap: str, topic: str, path: Path, source: str) -> ProduceResult:
     """Send every non-empty line of a gzipped GH Archive file as one message.
 
     Lines are sent as they are, valid or not: judging them is the consumer's job.
     """
     started = time.monotonic()
-    producer = Producer(
-        {
-            "bootstrap.servers": bootstrap,
-            # Retries cannot create duplicates or reorder a partition.
-            "enable.idempotence": True,
-            "acks": "all",
-            "linger.ms": 50,
-            "compression.type": "lz4",
-        }
-    )
-    failures: list[str] = []
-
-    def delivered(error: KafkaError | None, _message: Message) -> None:
-        if error is not None:
-            failures.append(str(error))
-
-    sent = 0
-    headers: list[tuple[str, str | bytes | None]] = [(SOURCE_HEADER, source.encode())]
+    sender = _Sender(bootstrap, topic, source)
     with gzip.open(path, "rt", encoding="utf-8", errors="replace") as lines:
         for line in lines:
             text = line.rstrip("\n")
-            if not text.strip():
-                continue
-            while True:
-                try:
-                    producer.produce(
-                        topic,
-                        value=text.encode("utf-8"),
-                        key=partition_key(text),
-                        headers=headers,
-                        on_delivery=delivered,
-                    )
-                    break
-                except BufferError:
-                    # The local queue is full: let deliveries drain, then retry.
-                    producer.poll(1.0)
-            producer.poll(0)
-            sent += 1
-    undelivered = producer.flush(120)
-    if undelivered or failures:
-        detail = failures[0] if failures else "timed out"
-        raise RuntimeError(
-            f"{undelivered + len(failures)} of {sent} messages not delivered: {detail}"
-        )
-    return ProduceResult(sent, time.monotonic() - started)
+            if text.strip():
+                sender.send(text)
+    sender.finish()
+    return ProduceResult(sender.sent, time.monotonic() - started)
+
+
+def produce_live(
+    bootstrap: str,
+    topic: str,
+    seconds: float,
+    source: str = LIVE_SOURCE,
+    fetch: Fetch = http_fetch,
+    sleep: Callable[[float], None] = time.sleep,
+) -> LiveResult:
+    """Send GitHub's public events feed to the topic for `seconds`."""
+    sender = _Sender(bootstrap, topic, source)
+    try:
+        return run_live(sender.send, seconds, fetch=fetch, sleep=sleep)
+    finally:
+        sender.finish()
 
 
 def _to_stream_message(message: Message) -> StreamMessage:
@@ -502,6 +586,7 @@ def consume(
 
     summary = ConsumeSummary()
     started = time.monotonic()
+    started_at = datetime.now(UTC)
     quiet_since: float | None = None
     try:
         consumer.subscribe([topic], on_assign=on_assign)
@@ -538,6 +623,22 @@ def consume(
                 TopicPartition(topic, partition.partition), timeout=10
             )
             summary.lag[partition.partition] = high - positions.get(partition.partition, 0)
+        connection.execute(
+            "INSERT INTO stream.consumer_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                topic,
+                group,
+                started_at,
+                datetime.now(UTC),
+                summary.batches,
+                summary.messages,
+                summary.already_applied,
+                summary.events_inserted,
+                summary.duplicates,
+                summary.dead_letters,
+                sum(summary.lag.values()),
+            ],
+        )
     finally:
         consumer.close()
     summary.seconds = time.monotonic() - started
