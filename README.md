@@ -100,6 +100,19 @@ uv run pytest
 
 The warehouse is a DuckDB file at `data/warehouse.duckdb` (override with `--database` or `GHAW_DATABASE`).
 
+## Streaming
+
+The same events can also arrive through Kafka. A producer sends an hourly file to a topic, one message per event, and a consumer loads the topic into the warehouse:
+
+```sh
+docker compose -f streaming/compose.yml up -d   # a local broker
+uv run ghaw stream produce --hour 2026-11-30-12
+uv run ghaw stream consume
+uv run ghaw stream compare --hour 2026-11-30-12   # the stream against the batch load
+```
+
+The consumer stores its position in the warehouse in the same transaction as the events, so a batch that Kafka delivers twice is applied once, and a crash cannot leave a batch half stored. CI runs this against a real broker on every change and sends one real hour through it: 6,824 events by batch, the same 6,824 through Kafka. The messages are replayed from a file, so this is not yet real time, and the broker runs only during the CI job. [Design note 8](docs/design-notes/08-streaming-through-kafka.md) has the reasoning.
+
 ## Planned
 
 | Step | What |
@@ -112,6 +125,8 @@ The warehouse is a DuckDB file at `data/warehouse.duckdb` (override with `--data
 | 6 | Incremental models, late data, retention, alerts (done) |
 | 7 | Spark benchmark on a full-size day (done; one day, not months) |
 | 8 | The same dbt project on Snowflake (not started) |
+| 9 | A streaming path through Kafka, checked against the batch load (done; replayed files, not a live source) |
+| 10 | A live producer and a scheduled streaming session (not started) |
 
 Design notes, one per step, are in [docs/design-notes](docs/design-notes).
 
