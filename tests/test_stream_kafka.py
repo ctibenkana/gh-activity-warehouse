@@ -182,10 +182,11 @@ def test_the_live_feed_goes_through_kafka_with_each_event_stored_once(
     ]
 
     def fetch(url: str, _headers: Any) -> Response:
-        body = windows.pop(0) if "page=1" in url else []
-        return Response(200, {"x-poll-interval": "60"}, json.dumps(body).encode())
+        body = windows.pop(0) if "page=1" in url and windows else []
+        # No pause between polls, so one second is enough for both windows.
+        return Response(200, {"x-poll-interval": "0"}, json.dumps(body).encode())
 
-    sent = produce_live(BOOTSTRAP, topic, seconds=90, fetch=fetch, sleep=lambda _seconds: None)
+    sent = produce_live(BOOTSTRAP, topic, seconds=1, fetch=fetch)
     summary = run(db, topic)
 
     assert (sent.events_received, sent.already_sent, sent.events_sent) == (60, 10, 50)
