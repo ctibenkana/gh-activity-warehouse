@@ -11,6 +11,7 @@ from pathlib import Path
 
 import duckdb
 
+from ghaw import stream
 from ghaw.alert import build_message, send_discord
 from ghaw.hours import ArchiveHour, hours_between
 from ghaw.quality import FAIL, run_checks
@@ -223,6 +224,79 @@ def _publish(arguments: argparse.Namespace) -> int:
     return 1 if arguments.strict and failed else 0
 
 
+def _stream_source(hour: ArchiveHour) -> str:
+    return f"gharchive:{hour}"
+
+
+def _stream_produce(arguments: argparse.Namespace) -> int:
+    hour = ArchiveHour.parse(arguments.hour)
+    created = stream.ensure_topic(arguments.bootstrap, arguments.topic, arguments.partitions)
+    if created:
+        print(f"created topic {arguments.topic} with {arguments.partitions} partitions")
+    try:
+        with tempfile.TemporaryDirectory(prefix="ghaw-download-") as scratch:
+            path = (
+                Path(arguments.file)
+                if arguments.file is not None
+                else download_hour(hour, Path(scratch))
+            )
+            result = stream.produce_file(
+                arguments.bootstrap, arguments.topic, path, _stream_source(hour)
+            )
+    except HourNotPublishedError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    rate = result.messages / result.seconds if result.seconds else 0.0
+    print(f"{hour}: sent {result.messages} messages to {arguments.topic}")
+    print(f"  {result.seconds:.1f} s, {rate:,.0f} messages a second")
+    return 0
+
+
+def _stream_consume(arguments: argparse.Namespace) -> int:
+    connection = connect(arguments.database)
+    try:
+        summary = stream.consume(
+            connection,
+            arguments.bootstrap,
+            arguments.topic,
+            group=arguments.group,
+            batch_size=arguments.batch_size,
+            idle_seconds=arguments.idle_seconds,
+            max_seconds=arguments.max_seconds,
+        )
+    finally:
+        connection.close()
+    print(f"batches             {summary.batches}")
+    print(f"messages read       {summary.messages}")
+    print(f"already applied     {summary.already_applied}")
+    print(f"events inserted     {summary.events_inserted}")
+    print(f"duplicates          {summary.duplicates}")
+    print(f"dead letters        {summary.dead_letters}")
+    print(f"messages waiting    {sum(summary.lag.values())}")
+    print(f"time                {summary.seconds:.1f} s, including the quiet period at the end")
+    return 0
+
+
+def _stream_compare(arguments: argparse.Namespace) -> int:
+    hour = ArchiveHour.parse(arguments.hour)
+    connection = connect(arguments.database)
+    try:
+        stream.ensure_tables(connection)
+        result = stream.compare_with_batch(connection, _stream_source(hour), hour.start)
+    finally:
+        connection.close()
+    print(f"hour                        {hour}")
+    print(f"events from the batch load  {result.batch_events}")
+    print(f"events from the stream      {result.stream_events}")
+    print(f"in batch, not in stream     {result.missing_from_stream}")
+    print(f"in stream, not in batch     {result.missing_from_batch}")
+    if result.batch_events == 0:
+        print("error: the batch load holds nothing for this hour", file=sys.stderr)
+        return 1
+    print(f"identical                   {'yes' if result.identical else 'NO'}")
+    return 0 if result.identical else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ghaw", description=__doc__)
     database = argparse.ArgumentParser(add_help=False)
@@ -309,6 +383,52 @@ def main(argv: list[str] | None = None) -> int:
         "status", parents=[database], help="what is loaded, what is missing, what has drifted"
     )
     status.set_defaults(run=_status)
+
+    kafka = argparse.ArgumentParser(add_help=False)
+    kafka.add_argument(
+        "--bootstrap",
+        default=os.environ.get("GHAW_KAFKA_BOOTSTRAP", stream.DEFAULT_BOOTSTRAP),
+        help=f"Kafka address (default: $GHAW_KAFKA_BOOTSTRAP or {stream.DEFAULT_BOOTSTRAP})",
+    )
+    kafka.add_argument("--topic", default=stream.DEFAULT_TOPIC, help="Kafka topic")
+    stream_parser = commands.add_parser("stream", help="the streaming path, through Kafka")
+    stream_commands = stream_parser.add_subparsers(dest="stream_command", required=True)
+
+    produce = stream_commands.add_parser(
+        "produce", parents=[kafka], help="send one hour of GitHub events to the topic"
+    )
+    produce.add_argument("--hour", required=True, help="UTC hour as YYYY-MM-DD-H")
+    produce.add_argument("--file", help="send this local .json.gz instead of downloading")
+    produce.add_argument(
+        "--partitions",
+        type=int,
+        default=stream.DEFAULT_PARTITIONS,
+        help="partitions to create the topic with, if it does not exist",
+    )
+    produce.set_defaults(run=_stream_produce)
+
+    consume = stream_commands.add_parser(
+        "consume",
+        parents=[database, kafka],
+        help="read the topic into the warehouse until it goes quiet",
+    )
+    consume.add_argument("--group", default=stream.DEFAULT_GROUP, help="consumer group")
+    consume.add_argument("--batch-size", type=int, default=500, help="messages per transaction")
+    consume.add_argument(
+        "--idle-seconds", type=float, default=10.0, help="stop after this long with no messages"
+    )
+    consume.add_argument(
+        "--max-seconds", type=float, default=None, help="stop after this long whatever happens"
+    )
+    consume.set_defaults(run=_stream_consume)
+
+    compare = stream_commands.add_parser(
+        "compare",
+        parents=[database],
+        help="check that the stream and the batch load hold the same events for an hour",
+    )
+    compare.add_argument("--hour", required=True, help="UTC hour as YYYY-MM-DD-H")
+    compare.set_defaults(run=_stream_compare)
 
     arguments = parser.parse_args(argv)
     return int(arguments.run(arguments))

@@ -1,0 +1,8 @@
+# A single Kafka broker for local use: `docker compose -f streaming/compose.yml up -d`.
+# It needs no ZooKeeper (Kafka 4 runs in KRaft mode) and keeps its data only
+# until the container is removed. The same image runs in CI.
+services:
+  kafka:
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+    ports:
+      - "9092:9092"
