@@ -30,6 +30,40 @@ jobs:
       - name: Tests
         run: uv run pytest -q
 
+  # The streaming path against a real Kafka broker, then one real hour sent
+  # through it and compared with the batch load of the same hour.
+  streaming:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      kafka:
+        image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+        ports:
+          - 9092:9092
+    env:
+      GHAW_KAFKA_BOOTSTRAP: localhost:9092
+      HOUR: "2026-11-30-12"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Install (exactly the locked versions)
+        run: uv sync --locked
+      - name: Tests against the broker
+        run: uv run pytest -q tests/test_stream_kafka.py -rs
+      - name: One real hour, by batch and by stream
+        run: |
+          {
+            echo "### Hour $HOUR through Kafka, compared with the batch load"
+            echo '```'
+            uv run ghaw ingest --hour "$HOUR"
+            uv run ghaw stream produce --hour "$HOUR"
+            uv run ghaw stream consume --idle-seconds 5
+            uv run ghaw stream compare --hour "$HOUR"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
   orchestration:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
