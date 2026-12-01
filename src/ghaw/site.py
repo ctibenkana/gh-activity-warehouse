@@ -308,8 +308,8 @@ def render_dashboard(data: DashboardData, generated_at: datetime) -> str:
 <h1>Public GitHub activity</h1>
 <p class="sub">From the GH Archive feed, loaded daily. Latest complete day: {_e(data.latest_day)} (UTC).</p>
 <div class="note"><strong>Read these numbers as a sample.</strong> GH Archive now carries a small
-part of public GitHub activity: hourly files are about a thirtieth of their 2025 size, and recent
-files contain no push events. The figures describe this feed, not all of GitHub.</div>
+part of public GitHub activity: hourly files are about a thirtieth of their 2025 size, and push
+events are missing from most hours. The figures describe this feed, not all of GitHub.</div>
 <div class="tiles">
 {tile("Events", _compact(data.events), f"on {data.latest_day}")}
 {tile("Repositories with activity", _compact(data.repositories), f"on {data.latest_day}")}

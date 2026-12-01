@@ -51,7 +51,7 @@ A day is shown once all 24 of its hours are loaded.
 
 ### The dashboard says what the data is not
 
-A note at the top states that GH Archive now carries a small part of GitHub's activity and no push events. "Most starred" is a ranking within this sample.
+A note at the top states that GH Archive now carries a small part of GitHub's activity and that push events are missing from most hours. (The note first said "no push events". On 1 December 2026 a check of seven recent hours found push events in one of them, 2026-11-30-12, and none in the other six, so the wording was corrected.) "Most starred" is a ranking within this sample.
 
 ### Plain HTML, generated in Python
 
