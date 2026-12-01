@@ -15,7 +15,9 @@ load_day ──> fill_recent_gaps ──> transform ──> status
 | `transform` | `ghaw transform` | Rebuild and test the dbt models |
 | `status` | `ghaw status` | Print what the warehouse now holds |
 
-A GitHub Actions workflow (`.github/workflows/daily.yml`) runs the DAG every day at 02:30 UTC.
+A GitHub Actions workflow (`.github/workflows/daily.yml`) runs the DAG every day. It is requested at 02:30 UTC and again at 08:47, 14:47 and 20:47.
+
+**Why four times.** GitHub does not promise when a scheduled run starts. On this repository the first 02:30 run started at 11:59 UTC, nine and a half hours late, and a weekly check due at 05:17 started at 17:02. One request a day would leave the pages a day stale whenever GitHub was slow or dropped the request. Four requests cost about 90 seconds each and are safe because loading a day twice gives the same result as loading it once (design note 2). The alternative, an outside service calling GitHub to start the run on time, needs an access token stored with a third party, which is more risk than a late dashboard justifies.
 
 ## Decisions, and the alternatives
 

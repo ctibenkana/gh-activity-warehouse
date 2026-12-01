@@ -60,7 +60,7 @@ The 53 are 9 models and seeds, 39 data tests and 5 unit tests. They include chec
 
 An Airflow DAG ([orchestration/dags/ghaw_daily.py](orchestration/dags/ghaw_daily.py)) loads yesterday, fills gaps from the last three days, rebuilds and tests the models, prunes old raw data, reports status and publishes the pages. A failed run or a failed check sends a Discord alert.
 
-It runs every day at 02:30 UTC in [GitHub Actions](.github/workflows/daily.yml). There is no Airflow server: the workflow executes one run of the DAG in a single process with `airflow dags test` and then shuts down. The DAG file is an ordinary one and would run unchanged on a real Airflow deployment. [Design note 4](docs/design-notes/04-airflow-and-the-daily-run.md) says what this approach does and does not show.
+It runs every day in [GitHub Actions](.github/workflows/daily.yml). The run is requested four times a day, starting at 02:30 UTC, because GitHub starts scheduled runs late (the first one started nine and a half hours late); a repeated run reloads the same day and changes nothing. There is no Airflow server: the workflow executes one run of the DAG in a single process with `airflow dags test` and then shuts down. The DAG file is an ordinary one and would run unchanged on a real Airflow deployment. [Design note 4](docs/design-notes/04-airflow-and-the-daily-run.md) says what this approach does and does not show.
 
 Between runs the warehouse file is kept in the GitHub Actions cache. That is interim storage, not durable.
 

@@ -4,8 +4,14 @@ name: daily
 # See docs/design-notes/04-airflow-and-the-daily-run.md.
 
 on:
+  # GitHub starts scheduled runs late, and on this repository very late: the
+  # first 02:30 run started at 11:59. So the run is requested four times a day.
+  # A run that finds the day already loaded reloads it and changes nothing.
   schedule:
     - cron: "30 2 * * *" # 02:30 UTC, the same schedule the DAG declares
+    - cron: "47 8 * * *"
+    - cron: "47 14 * * *"
+    - cron: "47 20 * * *"
   workflow_dispatch:
     inputs:
       logical_date:
