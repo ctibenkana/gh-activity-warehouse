@@ -90,5 +90,4 @@ Messages are keyed by repository id, so all events of one repository go to one p
 
 ## Next
 
-1. A live producer that polls GitHub's public events API.
-2. A short streaming session on a schedule, with its lag and throughput published on the data-quality page.
+A live source and scheduled sessions: [design note 9](09-live-streaming-sessions.md).

@@ -27,7 +27,7 @@ Adverts: OKX, Nansen, Mode Mobile, Proxify, Gemini, Discord, Sezzle, Roam (via A
 | Requirement | Adverts (of 12) | Status |
 |---|---|---|
 | AWS | 8 | Not used. The project runs on free services (GitHub Actions, GitHub Pages). An AWS deployment with Terraform is planned |
-| Streaming (Kafka named by 4, Flink by 2) | 6 | Partly. Events go through Kafka into the warehouse with each event stored once, tested against a real broker and checked against the batch load ([design note 8](design-notes/08-streaming-through-kafka.md)). The source is a replayed file, not a live feed, and there is no permanent broker. Flink is not used |
+| Streaming (Kafka named by 4, Flink by 2) | 6 | Partly. Events go through Kafka into the warehouse with each event stored once, tested against a real broker and checked against the batch load ([design note 8](design-notes/08-streaming-through-kafka.md)). A live producer polls GitHub's events feed in scheduled sessions of a few minutes ([design note 9](design-notes/09-live-streaming-sessions.md)). It is not a continuous stream and there is no permanent broker. Flink is not used |
 | BigQuery | 5 | Not used. The warehouse is DuckDB. BigQuery's no-billing sandbox does not allow the updates that incremental loads need |
 | Snowflake | 5 | Not used yet. Running the same dbt project on Snowflake is planned |
 | Redshift | 4 | Not used |

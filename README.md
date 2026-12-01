@@ -111,7 +111,9 @@ uv run ghaw stream consume
 uv run ghaw stream compare --hour 2026-11-30-12   # the stream against the batch load
 ```
 
-The consumer stores its position in the warehouse in the same transaction as the events, so a batch that Kafka delivers twice is applied once, and a crash cannot leave a batch half stored. CI runs this against a real broker on every change and sends one real hour through it: 6,824 events by batch, the same 6,824 through Kafka. The messages are replayed from a file, so this is not yet real time, and the broker runs only during the CI job. [Design note 8](docs/design-notes/08-streaming-through-kafka.md) has the reasoning.
+The consumer stores its position in the warehouse in the same transaction as the events, so a batch that Kafka delivers twice is applied once, and a crash cannot leave a batch half stored. CI runs this against a real broker on every change and sends one real hour through it: 6,824 events by batch, the same 6,824 through Kafka. [Design note 8](docs/design-notes/08-streaming-through-kafka.md) has the reasoning.
+
+There is also a live source. `ghaw stream produce-live` polls GitHub's public events feed and sends each new event once. A [scheduled workflow](.github/workflows/streaming.yml) runs a session of a few minutes twice a day, with its own short-lived broker, and the [data-quality page](https://ctibenkana.github.io/gh-activity-warehouse/quality.html) lists the sessions. The first one stored 391 events in half a second each from Kafka to the warehouse, but the events were a median of nearly six hours old when GitHub published them. So the pipeline is fast and the data is not fresh; [design note 9](docs/design-notes/09-live-streaming-sessions.md) explains. This is not a continuous stream: a broker that is always on costs money.
 
 ## Planned
 
@@ -126,7 +128,7 @@ The consumer stores its position in the warehouse in the same transaction as the
 | 7 | Spark benchmark on a full-size day (done; one day, not months) |
 | 8 | The same dbt project on Snowflake (not started) |
 | 9 | A streaming path through Kafka, checked against the batch load (done; replayed files, not a live source) |
-| 10 | A live producer and a scheduled streaming session (not started) |
+| 10 | A live producer and scheduled streaming sessions (done; a few minutes twice a day, not continuous) |
 
 Design notes, one per step, are in [docs/design-notes](docs/design-notes).
 

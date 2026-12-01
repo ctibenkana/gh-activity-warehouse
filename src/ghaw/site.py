@@ -471,7 +471,8 @@ def render_quality(data: QualityData, generated_at: datetime) -> str:
         overlap = (
             f"<p class='sub'>Of {compared:,} live events created in hours the batch layer has "
             f"loaded and still keeps, {shared:,} ({shared / compared:.0%}) are also in the "
-            "GH Archive files.</p>"
+            "GH Archive files. Both sources are samples of public activity, "
+            "so a low share is expected.</p>"
             if compared
             else "<p class='sub'>No live event is from an hour the batch layer has loaded yet, "
             "so the two sources cannot be compared.</p>"
@@ -480,8 +481,10 @@ def render_quality(data: QualityData, generated_at: datetime) -> str:
 <section class="card">
 <h2>Streaming sessions</h2>
 <p class="sub">A few minutes of GitHub's live public feed, sent through Kafka into the warehouse.
-Not continuous: each session starts its own broker. Last 10 sessions.</p>
-{_table([("Finished (UTC)", False), ("Messages", True), ("Events stored", True), ("Duplicates", True), ("Dead letters", True), ("Left unread", True), ("Kafka to warehouse, median s", True), ("GitHub to warehouse, median min", True)], data.stream_runs)}
+Not continuous: each session starts its own broker. Last 10 sessions.
+Event age is the time from an event happening to its reaching the warehouse; almost all of it is
+the delay before GitHub publishes the event to its feed.</p>
+{_table([("Finished (UTC)", False), ("Messages", True), ("Events stored", True), ("Duplicates", True), ("Dead letters", True), ("Left unread", True), ("Kafka to warehouse, median s", True), ("Event age on arrival, median min", True)], data.stream_runs)}
 {overlap}
 </section>
 """

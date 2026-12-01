@@ -1,11 +1,14 @@
 """Poll GitHub's public events feed and hand new events to a sender.
 
-The feed (https://api.github.com/events) returns the most recent public events,
-at most 300 over three pages, about five minutes after they happen. It is a
-moving window, not a complete record: between two polls more events can pass
-than the window holds, and each poll repeats events the previous one returned.
-So this module remembers the ids it has sent and sends each event once, and
-what it produces is a sample of public activity.
+The feed (https://api.github.com/events) returns a window of recently published
+public events, at most 300 over three pages. It is not a complete record:
+between two polls more events pass than the window holds, and a poll can
+repeat events an earlier one returned. So this module remembers the ids it has
+sent and sends each event once, and what it produces is a sample of public
+activity.
+
+"Recently published" is not "recent". On 1 December 2026 one page held events
+from five minutes to two days old, with a median of several hours.
 
 Nothing here knows about Kafka. `run_live` takes a function that fetches a page
 and a function that sends one event, so the loop can be tested with neither.
