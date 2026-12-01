@@ -6,6 +6,7 @@ broker in streaming/compose.yml and export GHAW_KAFKA_BOOTSTRAP=localhost:9092).
 
 from __future__ import annotations
 
+import json
 import os
 import time
 import uuid
@@ -18,7 +19,15 @@ import pytest
 from confluent_kafka import KafkaException
 from confluent_kafka.admin import AdminClient
 
-from ghaw.stream import BatchResult, consume, ensure_topic, produce_file, stored_offsets
+from ghaw.live import Response
+from ghaw.stream import (
+    BatchResult,
+    consume,
+    ensure_topic,
+    produce_file,
+    produce_live,
+    stored_offsets,
+)
 from ghaw.warehouse import connect
 from tests.conftest import make_event
 
@@ -161,3 +170,25 @@ def test_a_file_sent_twice_adds_nothing_the_second_time(
 
     assert (second.events_inserted, second.duplicates) == (0, EVENTS + 1)
     assert count(db, "SELECT count(*) FROM stream.events") == EVENTS
+
+
+def test_the_live_feed_goes_through_kafka_with_each_event_stored_once(
+    db: duckdb.DuckDBPyConnection, topic: str
+) -> None:
+    # Two polls of a scripted feed whose windows overlap, as GitHub's do.
+    windows = [
+        [make_event(str(number), created_at=f"2026-12-01T10:00:{number:02d}Z") for number in span]
+        for span in (range(0, 30), range(20, 50))
+    ]
+
+    def fetch(url: str, _headers: Any) -> Response:
+        body = windows.pop(0) if "page=1" in url else []
+        return Response(200, {"x-poll-interval": "60"}, json.dumps(body).encode())
+
+    sent = produce_live(BOOTSTRAP, topic, seconds=90, fetch=fetch, sleep=lambda _seconds: None)
+    summary = run(db, topic)
+
+    assert (sent.events_received, sent.already_sent, sent.events_sent) == (60, 10, 50)
+    assert (summary.messages, summary.events_inserted, summary.duplicates) == (50, 50, 0)
+    assert count(db, "SELECT count(*) FROM stream.events WHERE source = 'github-api'") == 50
+    assert count(db, "SELECT count(*) FROM stream.consumer_runs WHERE messages_waiting = 0") == 1

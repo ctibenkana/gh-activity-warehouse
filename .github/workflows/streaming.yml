@@ -1,0 +1,90 @@
+name: streaming
+
+# A short streaming session: GitHub's live public events feed goes through a
+# Kafka broker into the warehouse. The broker lives only as long as the job.
+# See docs/design-notes/09-live-streaming-sessions.md.
+
+on:
+  schedule:
+    - cron: "13 6 * * *"
+    - cron: "13 18 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "How long to poll the live feed, in seconds"
+        required: false
+        default: "240"
+
+permissions:
+  contents: read
+
+# Shares the daily run's group: both write to the same warehouse file.
+concurrency:
+  group: daily
+  cancel-in-progress: false
+
+jobs:
+  session:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      kafka:
+        image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+        ports:
+          - 9092:9092
+    env:
+      GHAW_KAFKA_BOOTSTRAP: localhost:9092
+      GHAW_DATABASE: ${{ github.workspace }}/data/warehouse.duckdb
+      SESSION_SECONDS: ${{ inputs.seconds || '240' }}
+      # A new broker each time, so a new topic each time.
+      TOPIC: github.events.live.${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Install (exactly the locked versions)
+        run: uv sync --locked
+
+      - name: Restore the warehouse from the previous run
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/warehouse.duckdb
+          key: warehouse-${{ github.run_id }}
+          restore-keys: warehouse-
+
+      # The producer polls GitHub in the background while the consumer loads
+      # the topic. The consumer stops once the topic has been quiet for longer
+      # than the gap between two polls.
+      - name: Stream the live feed through Kafka
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if ! [[ "$SESSION_SECONDS" =~ ^[0-9]{1,4}$ ]]; then
+            echo "seconds must be a number up to 9999" >&2
+            exit 2
+          fi
+          uv run ghaw stream produce-live --topic "$TOPIC" --seconds "$SESSION_SECONDS" \
+            > producer.log 2>&1 &
+          producer=$!
+          uv run ghaw stream consume --topic "$TOPIC" --idle-seconds 90 \
+            --max-seconds "$((SESSION_SECONDS + 300))" | tee consumer.log
+          producer_status=0
+          wait "$producer" || producer_status=$?
+          cat producer.log
+          uv run ghaw stream prune --keep-days 7
+          {
+            echo '### Streaming session'
+            echo '```'
+            echo '# producer'; cat producer.log
+            echo '# consumer'; cat consumer.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$producer_status"
+
+      - name: Save the warehouse for the next run
+        if: always() && hashFiles('data/warehouse.duckdb') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: data/warehouse.duckdb
+          key: warehouse-${{ github.run_id }}

@@ -14,6 +14,7 @@ import duckdb
 from ghaw import stream
 from ghaw.alert import build_message, send_discord
 from ghaw.hours import ArchiveHour, hours_between
+from ghaw.live import FeedError
 from ghaw.quality import FAIL, run_checks
 from ghaw.site import publish
 from ghaw.source import HourNotPublishedError, download_hour
@@ -252,7 +253,40 @@ def _stream_produce(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def _stream_produce_live(arguments: argparse.Namespace) -> int:
+    stream.ensure_topic(arguments.bootstrap, arguments.topic, arguments.partitions)
+    try:
+        result = stream.produce_live(arguments.bootstrap, arguments.topic, arguments.seconds)
+    except FeedError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    print(f"polls               {result.polls}")
+    print(f"  unchanged         {result.unchanged_polls}")
+    print(f"  failed            {result.failed_polls}")
+    print(f"events received     {result.events_received}")
+    print(f"  seen before       {result.already_sent}")
+    print(f"messages sent       {result.events_sent}")
+    print(f"time                {result.seconds:.0f} s")
+    return 0
+
+
+def _stream_prune(arguments: argparse.Namespace) -> int:
+    connection = connect(arguments.database)
+    try:
+        stream.ensure_tables(connection)
+        result = stream.prune_stream(connection, arguments.keep_days)
+    finally:
+        connection.close()
+    if result.cutoff is None:
+        print("nothing has been streamed")
+    else:
+        cutoff = f"{result.cutoff:%Y-%m-%d %H:%M}"
+        print(f"deleted {result.events_deleted} streamed events from before {cutoff} UTC")
+    return 0
+
+
 def _stream_consume(arguments: argparse.Namespace) -> int:
+    stream.ensure_topic(arguments.bootstrap, arguments.topic, arguments.partitions)
     connection = connect(arguments.database)
     try:
         summary = stream.consume(
@@ -391,6 +425,12 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Kafka address (default: $GHAW_KAFKA_BOOTSTRAP or {stream.DEFAULT_BOOTSTRAP})",
     )
     kafka.add_argument("--topic", default=stream.DEFAULT_TOPIC, help="Kafka topic")
+    kafka.add_argument(
+        "--partitions",
+        type=int,
+        default=stream.DEFAULT_PARTITIONS,
+        help="partitions to create the topic with, if it does not exist",
+    )
     stream_parser = commands.add_parser("stream", help="the streaming path, through Kafka")
     stream_commands = stream_parser.add_subparsers(dest="stream_command", required=True)
 
@@ -399,12 +439,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     produce.add_argument("--hour", required=True, help="UTC hour as YYYY-MM-DD-H")
     produce.add_argument("--file", help="send this local .json.gz instead of downloading")
-    produce.add_argument(
-        "--partitions",
-        type=int,
-        default=stream.DEFAULT_PARTITIONS,
-        help="partitions to create the topic with, if it does not exist",
-    )
     produce.set_defaults(run=_stream_produce)
 
     consume = stream_commands.add_parser(
@@ -421,6 +455,22 @@ def main(argv: list[str] | None = None) -> int:
         "--max-seconds", type=float, default=None, help="stop after this long whatever happens"
     )
     consume.set_defaults(run=_stream_consume)
+
+    produce_live = stream_commands.add_parser(
+        "produce-live",
+        parents=[kafka],
+        help="send GitHub's public events feed to the topic for a while",
+    )
+    produce_live.add_argument(
+        "--seconds", type=float, default=240.0, help="how long to keep polling (default: 240)"
+    )
+    produce_live.set_defaults(run=_stream_produce_live)
+
+    stream_prune = stream_commands.add_parser(
+        "prune", parents=[database], help="delete streamed events older than the retention period"
+    )
+    stream_prune.add_argument("--keep-days", type=int, default=7, help="days to keep")
+    stream_prune.set_defaults(run=_stream_prune)
 
     compare = stream_commands.add_parser(
         "compare",

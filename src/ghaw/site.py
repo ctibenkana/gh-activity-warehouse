@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import html
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
 import duckdb
 
 from ghaw.quality import FAIL, PASS, WARN, CheckResult, overall, run_checks
+from ghaw.stream import LIVE_SOURCE, LIVE_TOPIC_PREFIX
 
 REPOSITORY_URL = "https://github.com/ctibenkana/gh-activity-warehouse"
 
@@ -342,6 +343,54 @@ class QualityData:
     days: list[list[object]]
     quarantine_reasons: list[list[object]]
     drift: list[list[object]]
+    stream_runs: list[list[object]] = field(default_factory=list)
+    # (live events created in hours the batch layer holds, of those also in the batch layer)
+    stream_overlap: tuple[int, int] = (0, 0)
+
+
+def load_streaming(
+    connection: duckdb.DuckDBPyConnection,
+) -> tuple[list[list[object]], tuple[int, int]]:
+    """The last streaming sessions, and how far the live feed and the archive agree."""
+    has_runs = connection.execute(
+        "SELECT count(*) FROM information_schema.tables "
+        "WHERE table_schema = 'stream' AND table_name = 'consumer_runs'"
+    ).fetchone()
+    if not has_runs or not has_runs[0]:
+        return [], (0, 0)
+    runs = connection.execute(
+        """
+        SELECT strftime(runs.finished_at AT TIME ZONE 'UTC', '%Y-%m-%d %H:%M'),
+               runs.messages, runs.events_inserted, runs.duplicates, runs.dead_letters,
+               runs.messages_waiting,
+               coalesce(CAST(timing.kafka_seconds AS VARCHAR), ''),
+               coalesce(CAST(timing.github_minutes AS VARCHAR), '')
+        FROM stream.consumer_runs AS runs
+        LEFT JOIN (
+            SELECT kafka_topic,
+                   round(median(epoch(consumed_at - produced_at)), 1) AS kafka_seconds,
+                   round(median(epoch(consumed_at - created_at)) / 60, 1) AS github_minutes
+            FROM stream.events GROUP BY kafka_topic
+        ) AS timing ON timing.kafka_topic = runs.kafka_topic
+        WHERE runs.kafka_topic LIKE ?
+        ORDER BY runs.finished_at DESC LIMIT 10
+        """,
+        [f"{LIVE_TOPIC_PREFIX}%"],
+    ).fetchall()
+    overlap = connection.execute(
+        """
+        WITH live AS (
+            SELECT event_id FROM stream.events
+            WHERE source = ?
+              AND date_trunc('hour', created_at) IN (SELECT source_hour FROM raw.load_log)
+        )
+        SELECT count(*),
+               count(*) FILTER (WHERE event_id IN (SELECT event_id FROM raw.events))
+        FROM live
+        """,
+        [LIVE_SOURCE],
+    ).fetchone()
+    return [list(row) for row in runs], (int(overlap[0]), int(overlap[1])) if overlap else (0, 0)
 
 
 def load_quality(
@@ -366,7 +415,10 @@ def load_quality(
         FROM raw.schema_drift GROUP BY 1, 2, 3 ORDER BY 5, 1, 2, 3
         """
     ).fetchall()
+    stream_runs, stream_overlap = load_streaming(connection)
     return QualityData(
+        stream_runs=stream_runs,
+        stream_overlap=stream_overlap,
         checks=run_checks(connection, now=now, dbt_run_results=dbt_run_results),
         days=[list(row) for row in days],
         quarantine_reasons=[list(row) for row in reasons],
@@ -413,6 +465,26 @@ def render_quality(data: QualityData, generated_at: datetime) -> str:
         if data.drift
         else "<p class='sub'>Nothing beyond the baseline.</p>"
     )
+    streaming = ""
+    if data.stream_runs:
+        compared, shared = data.stream_overlap
+        overlap = (
+            f"<p class='sub'>Of {compared:,} live events created in hours the batch layer has "
+            f"loaded and still keeps, {shared:,} ({shared / compared:.0%}) are also in the "
+            "GH Archive files.</p>"
+            if compared
+            else "<p class='sub'>No live event is from an hour the batch layer has loaded yet, "
+            "so the two sources cannot be compared.</p>"
+        )
+        streaming = f"""
+<section class="card">
+<h2>Streaming sessions</h2>
+<p class="sub">A few minutes of GitHub's live public feed, sent through Kafka into the warehouse.
+Not continuous: each session starts its own broker. Last 10 sessions.</p>
+{_table([("Finished (UTC)", False), ("Messages", True), ("Events stored", True), ("Duplicates", True), ("Dead letters", True), ("Left unread", True), ("Kafka to warehouse, median s", True), ("GitHub to warehouse, median min", True)], data.stream_runs)}
+{overlap}
+</section>
+"""
     body = f"""
 <h1>Data quality</h1>
 <p class="sub">What the pipeline checked on its last run, including when the answer is bad.</p>
@@ -438,7 +510,7 @@ def render_quality(data: QualityData, generated_at: datetime) -> str:
 <p class="sub">Event types and fields the source sent that are not in the reviewed baseline.</p>
 {drift}
 </section>
-"""
+{streaming}"""
     return _page("Data quality", "quality.html", body, generated_at)
 
 
