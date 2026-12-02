@@ -62,4 +62,4 @@ They carry full payloads, and the warehouse file is small on purpose. Seven days
 - **Completeness.** One poll returned about 100 events a minute; public GitHub activity is far larger. This is a sample.
 - **Fresh data.** See the first finding.
 - **The session's schedule being kept.** GitHub starts scheduled workflows late in this repository (design note 4), so the two sessions a day happen when GitHub gets to them.
-- **Streamed events in the models.** The dbt models still read only the batch layer.
+- **Streamed events in the models.** Added later: see [design note 10](10-streamed-events-in-the-models.md).

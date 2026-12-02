@@ -46,21 +46,12 @@ select
     cast(events.created_at_utc as date) as event_date,
     events.actor_id,
     events.actor_login,
-    coalesce(events.actor_login like '%[bot]' or bots.actor_login is not null, false)
-        as is_bot_actor,
+    {{ is_bot_actor('events', 'bots') }} as is_bot_actor,
     events.repo_id,
     events.repo_name,
     events.org_id,
     events.org_login,
-    -- GitHub reported a merge as action "closed" with merged = true until 2026,
-    -- and as action "merged" since. Both are recognised.
-    events.event_type = 'PullRequestEvent' and (
-        coalesce(events.action = 'merged', false)
-        or (
-            coalesce(events.action = 'closed', false)
-            and coalesce(events.payload ->> '$.pull_request.merged' = 'true', false)
-        )
-    ) as is_pull_request_merged,
+    {{ is_pull_request_merged('events') }} as is_pull_request_merged,
     events.source_hour_utc,
     events.raw_loaded_at_utc
 from events

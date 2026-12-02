@@ -43,6 +43,8 @@ drift findings      0
 | `staging` | `stg_events`: one row per event, cleaned; merge and bot rules defined once | dbt, a view over the raw data still kept |
 | `intermediate` | `int_events`: one slim row per event, kept permanently, updated incrementally | dbt |
 | `marts` | `fact_events`, `dim_date`, `dim_actor`, `dim_repository`, `repo_daily_activity`, `trending_repositories` | dbt, rebuilt from `int_events` |
+| `stream` | `events`, `dead_letters`, `offsets`, `batches`, `consumer_runs` | `ghaw stream consume`; events are kept for 7 days |
+| `staging`, `marts` | `stg_stream_events`, `fact_stream_events`, `stream_sessions`, `events_unified` | dbt, from the stream tables; see [Streaming](#streaming) |
 
 Raw payloads are bulky and can be fetched again, so they are pruned after 14 days. `int_events` is what keeps history: each run reprocesses exactly the hours that were loaded or reloaded since the last one, however old, and replaces each as a whole.
 
@@ -51,10 +53,10 @@ Raw payloads are bulky and can be fetched again, so they are pruned after 14 day
 ```console
 $ uv run ghaw transform
 ...
-Done. PASS=53 WARN=0 ERROR=0 SKIP=0 TOTAL=53
+Done. PASS=81 WARN=0 ERROR=0 SKIP=0 TOTAL=81
 ```
 
-The 53 are 9 models and seeds, 39 data tests and 5 unit tests. They include checks that every event in the raw layer is in the fact table, that the fact table has exactly one row per event, and that the daily summary adds up to the fact.
+The 81 are 13 models and seeds, 61 data tests and 7 unit tests. They include checks that every event in the raw layer is in the fact table, that the fact table has exactly one row per event, and that the daily summary adds up to the fact.
 
 ## Daily run
 
@@ -115,6 +117,8 @@ The consumer stores its position in the warehouse in the same transaction as the
 
 There is also a live source. `ghaw stream produce-live` polls GitHub's public events feed and sends each new event once. A [scheduled workflow](.github/workflows/streaming.yml) runs a session of a few minutes twice a day, with its own short-lived broker, and the [data-quality page](https://ctibenkana.github.io/gh-activity-warehouse/quality.html) lists the sessions. The first one stored 391 events in half a second each from Kafka to the warehouse, but the events were a median of nearly six hours old when GitHub published them. So the pipeline is fast and the data is not fresh; [design note 9](docs/design-notes/09-live-streaming-sessions.md) explains. This is not a continuous stream: a broker that is always on costs money.
 
+Streamed events are part of the dbt models. They are cleaned with the same rules as batch events, `fact_stream_events` records how long each took and whether the batch layer has it too, and `events_unified` gives one row per event from either path, with the batch copy winning. The batch tables and the dashboard are unchanged by the stream. [Design note 10](docs/design-notes/10-streamed-events-in-the-models.md) says why.
+
 ## Planned
 
 | Step | What |
@@ -129,6 +133,7 @@ There is also a live source. `ghaw stream produce-live` polls GitHub's public ev
 | 8 | The same dbt project on Snowflake (not started) |
 | 9 | A streaming path through Kafka, checked against the batch load (done; replayed files, not a live source) |
 | 10 | A live producer and scheduled streaming sessions (done; a few minutes twice a day, not continuous) |
+| 11 | Streamed events in the dbt models (done) |
 
 Design notes, one per step, are in [docs/design-notes](docs/design-notes).
 
