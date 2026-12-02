@@ -17,6 +17,10 @@ on:
       logical_date:
         description: "Run as if on this date (YYYY-MM-DD); the day before it is loaded. Default: today (UTC)."
         required: false
+      skip_stream:
+        description: "Skip the streaming session (saves about six minutes)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -32,7 +36,14 @@ jobs:
     timeout-minutes: 60
     outputs:
       pages: ${{ steps.pages.outcome == 'success' }}
+    # A Kafka broker for the streaming session. It lives as long as the job.
+    services:
+      kafka:
+        image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+        ports:
+          - 9092:9092
     env:
+      GHAW_KAFKA_BOOTSTRAP: localhost:9092
       AIRFLOW__CORE__DAGS_FOLDER: ${{ github.workspace }}/orchestration/dags
       AIRFLOW__CORE__LOAD_EXAMPLES: "False"
       GHAW_DATABASE: ${{ github.workspace }}/data/warehouse.duckdb
@@ -60,6 +71,20 @@ jobs:
           path: data/warehouse.duckdb
           key: warehouse-${{ github.run_id }}
           restore-keys: warehouse-
+
+      # A few minutes of GitHub's live feed through Kafka, before the DAG so
+      # that this run's models and pages include it. It is part of the daily
+      # run because GitHub did not start it reliably on a schedule of its own.
+      # A failed session must not stop the batch pipeline, so the job carries
+      # on and is marked as failed only at the very end.
+      - name: Streaming session
+        id: stream
+        if: ${{ !inputs.skip_stream }}
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TOPIC: github.events.live.${{ github.run_id }}
+        run: scripts/streaming_session.sh "$TOPIC" 240
 
       - name: Run the DAG
         run: |
@@ -109,6 +134,12 @@ jobs:
         with:
           path: data/warehouse.duckdb
           key: warehouse-${{ github.run_id }}
+
+      - name: Fail the run if the streaming session failed
+        if: always() && steps.stream.outcome == 'failure'
+        run: |
+          echo "The streaming session failed; the batch pipeline and the pages were not affected." >&2
+          exit 1
 
   deploy:
     needs: run

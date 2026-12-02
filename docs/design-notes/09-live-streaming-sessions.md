@@ -4,7 +4,7 @@
 
 `ghaw stream produce-live` polls GitHub's public events feed (`https://api.github.com/events`) and sends each new event to Kafka once. The consumer from design note 8 loads the topic unchanged.
 
-A workflow (`.github/workflows/streaming.yml`) runs a session twice a day: it starts a Kafka broker, runs the producer for four minutes with the consumer beside it, and saves the warehouse. The next daily run lists the sessions on the data-quality page.
+The daily run (`.github/workflows/daily.yml`) includes a session before the batch pipeline: it starts a Kafka broker, runs the producer for four minutes with the consumer beside it, and then the models and pages are built with the new events in them. `scripts/streaming_session.sh` is the session; `.github/workflows/streaming.yml` runs the same script on its own when started by hand.
 
 ```
 GitHub events feed ──> produce-live ──> Kafka ──> consume ──> stream.events ──> quality page
@@ -34,6 +34,16 @@ GitHub events feed ──> produce-live ──> Kafka ──> consume ──> st
 
 A stream that never stops needs a broker and a consumer that never stop, and those cost money. A session of a few minutes on a free runner exercises every part (a live source, a broker, the consumer, the positions, the published measurements) and is honest about its length. The same two commands would run continuously on a paid machine.
 
+### The session is a step of the daily run
+
+At first the session had a workflow and a schedule of its own, twice a day. In its first 24 hours GitHub started neither of them, while the daily run was started once on each day. So the session moved into the daily run, which does happen.
+
+It runs before the batch pipeline, so the same run's models and pages include it. A session that fails must not stop the batch load, so the step is allowed to fail, everything else carries on, and the run is marked as failed in its last step. The cost is about six minutes on each daily run and one more thing that can turn it red.
+
+**Alternative: an outside service that starts the workflow on time.** It needs a GitHub access token stored with a third party, which is more risk than this is worth.
+
+**Alternative: make the session a task in the Airflow DAG.** The session is two processes side by side, and the broker belongs to the GitHub job, not to the pipeline. A DAG task would tie the DAG to this way of running it.
+
 ### Each session has its own topic
 
 The broker is new every session, so its offsets start again from zero. The warehouse remembers the position per topic and partition (design note 8). If every session used one topic name, the stored position from the last broker would make the consumer skip the new broker's first messages. So the topic is named after the run (`github.events.live.<run id>`).
@@ -61,5 +71,5 @@ They carry full payloads, and the warehouse file is small on purpose. Seven days
 - **A continuous stream.** About eight minutes a day in total.
 - **Completeness.** One poll returned about 100 events a minute; public GitHub activity is far larger. This is a sample.
 - **Fresh data.** See the first finding.
-- **The session's schedule being kept.** GitHub starts scheduled workflows late in this repository (design note 4), so the two sessions a day happen when GitHub gets to them.
+- **Sessions on time.** They happen when the daily run happens, which GitHub starts hours late (design note 4).
 - **Streamed events in the models.** Added later: see [design note 10](10-streamed-events-in-the-models.md).

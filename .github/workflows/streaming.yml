@@ -1,13 +1,12 @@
 name: streaming
 
-# A short streaming session: GitHub's live public events feed goes through a
-# Kafka broker into the warehouse. The broker lives only as long as the job.
+# A streaming session on its own, started by hand. The daily run includes the
+# same session; this workflow is for trying one without the batch pipeline.
+# GitHub's live public events feed goes through a Kafka broker into the
+# warehouse. The broker lives only as long as the job.
 # See docs/design-notes/09-live-streaming-sessions.md.
 
 on:
-  schedule:
-    - cron: "13 6 * * *"
-    - cron: "13 18 * * *"
   workflow_dispatch:
     inputs:
       seconds:
@@ -53,34 +52,10 @@ jobs:
           key: warehouse-${{ github.run_id }}
           restore-keys: warehouse-
 
-      # The producer polls GitHub in the background while the consumer loads
-      # the topic. The consumer stops once the topic has been quiet for longer
-      # than the gap between two polls.
       - name: Stream the live feed through Kafka
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          if ! [[ "$SESSION_SECONDS" =~ ^[0-9]{1,4}$ ]]; then
-            echo "seconds must be a number up to 9999" >&2
-            exit 2
-          fi
-          uv run ghaw stream produce-live --topic "$TOPIC" --seconds "$SESSION_SECONDS" \
-            > producer.log 2>&1 &
-          producer=$!
-          uv run ghaw stream consume --topic "$TOPIC" --idle-seconds 90 \
-            --max-seconds "$((SESSION_SECONDS + 300))" | tee consumer.log
-          producer_status=0
-          wait "$producer" || producer_status=$?
-          cat producer.log
-          uv run ghaw stream prune --keep-days 7
-          {
-            echo '### Streaming session'
-            echo '```'
-            echo '# producer'; cat producer.log
-            echo '# consumer'; cat consumer.log
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          exit "$producer_status"
+        run: scripts/streaming_session.sh "$TOPIC" "$SESSION_SECONDS"
 
       - name: Save the warehouse for the next run
         if: always() && hashFiles('data/warehouse.duckdb') != ''
