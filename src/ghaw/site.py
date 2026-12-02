@@ -15,7 +15,7 @@ from pathlib import Path
 import duckdb
 
 from ghaw.quality import FAIL, PASS, WARN, CheckResult, overall, run_checks
-from ghaw.stream import LIVE_SOURCE, LIVE_TOPIC_PREFIX
+from ghaw.stream import LIVE_SOURCE
 
 REPOSITORY_URL = "https://github.com/ctibenkana/gh-activity-warehouse"
 
@@ -351,42 +351,33 @@ class QualityData:
 def load_streaming(
     connection: duckdb.DuckDBPyConnection,
 ) -> tuple[list[list[object]], tuple[int, int]]:
-    """The last streaming sessions, and how far the live feed and the archive agree."""
-    has_runs = connection.execute(
-        "SELECT count(*) FROM information_schema.tables "
-        "WHERE table_schema = 'stream' AND table_name = 'consumer_runs'"
+    """The last live sessions, and how far the live feed and the archive agree.
+
+    Read from the models (marts.stream_sessions, marts.fact_stream_events), so
+    the page shows figures that have been through the models' tests.
+    """
+    has_models = connection.execute(
+        "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'marts' "
+        "AND table_name IN ('stream_sessions', 'fact_stream_events')"
     ).fetchone()
-    if not has_runs or not has_runs[0]:
+    if not has_models or has_models[0] != 2:
         return [], (0, 0)
     runs = connection.execute(
         """
-        SELECT strftime(runs.finished_at AT TIME ZONE 'UTC', '%Y-%m-%d %H:%M'),
-               runs.messages, runs.events_inserted, runs.duplicates, runs.dead_letters,
-               runs.messages_waiting,
-               coalesce(CAST(timing.kafka_seconds AS VARCHAR), ''),
-               coalesce(CAST(timing.github_minutes AS VARCHAR), '')
-        FROM stream.consumer_runs AS runs
-        LEFT JOIN (
-            SELECT kafka_topic,
-                   round(median(epoch(consumed_at - produced_at)), 1) AS kafka_seconds,
-                   round(median(epoch(consumed_at - created_at)) / 60, 1) AS github_minutes
-            FROM stream.events GROUP BY kafka_topic
-        ) AS timing ON timing.kafka_topic = runs.kafka_topic
-        WHERE runs.kafka_topic LIKE ?
-        ORDER BY runs.finished_at DESC LIMIT 10
-        """,
-        [f"{LIVE_TOPIC_PREFIX}%"],
+        SELECT strftime(finished_at_utc, '%Y-%m-%d %H:%M'), messages, events_stored,
+               duplicates, dead_letters, messages_waiting,
+               coalesce(CAST(median_seconds_in_pipeline AS VARCHAR), ''),
+               coalesce(CAST(median_event_age_minutes AS VARCHAR), '')
+        FROM marts.stream_sessions
+        WHERE is_live_session
+        ORDER BY finished_at_utc DESC LIMIT 10
+        """
     ).fetchall()
     overlap = connection.execute(
         """
-        WITH live AS (
-            SELECT event_id FROM stream.events
-            WHERE source = ?
-              AND date_trunc('hour', created_at) IN (SELECT source_hour FROM raw.load_log)
-        )
-        SELECT count(*),
-               count(*) FILTER (WHERE event_id IN (SELECT event_id FROM raw.events))
-        FROM live
+        SELECT count(*), count(*) FILTER (WHERE is_in_batch)
+        FROM marts.fact_stream_events
+        WHERE stream_source = ? AND is_hour_in_batch
         """,
         [LIVE_SOURCE],
     ).fetchone()
@@ -470,7 +461,7 @@ def render_quality(data: QualityData, generated_at: datetime) -> str:
         compared, shared = data.stream_overlap
         overlap = (
             f"<p class='sub'>Of {compared:,} live events created in hours the batch layer has "
-            f"loaded and still keeps, {shared:,} ({shared / compared:.0%}) are also in the "
+            f"loaded, {shared:,} ({shared / compared:.0%}) are also in the "
             "GH Archive files. Both sources are samples of public activity, "
             "so a low share is expected.</p>"
             if compared

@@ -74,6 +74,50 @@ models:
       - name: star_rank
         data_tests: [not_null]
 
+  - name: fact_stream_events
+    description: >
+      One row per event that arrived through Kafka and is still kept (seven
+      days), with its time in the pipeline and whether the batch layer has it.
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+      - name: event_age_minutes
+        description: Minutes from the event happening on GitHub to the warehouse storing it.
+        data_tests: [not_null]
+      - name: seconds_in_pipeline
+        description: Seconds from the producer sending the message to the warehouse storing it.
+      - name: is_in_batch
+        description: True when the batch layer holds the same event.
+        data_tests: [not_null]
+      - name: is_hour_in_batch
+        description: True when the batch layer has loaded the hour the event happened in.
+        data_tests: [not_null]
+
+  - name: stream_sessions
+    description: One row per run of the stream consumer.
+    columns:
+      - name: kafka_topic
+        data_tests: [not_null]
+      - name: finished_at_utc
+        data_tests: [not_null]
+      - name: messages_waiting
+        description: Messages left unread in the topic when the consumer stopped.
+        data_tests: [not_null]
+
+  - name: events_unified
+    description: >
+      Every event known, by batch or by stream, one row per event. The batch
+      layer wins when both have it.
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+      - name: arrived_by
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [batch, stream]
+
 unit_tests:
   - name: dim_repository_starts_a_new_version_on_rename
     model: dim_repository
@@ -106,3 +150,38 @@ unit_tests:
         - {repo_id: 9, repo_name: ada/a, version_number: 1}
         - {repo_id: 9, repo_name: ada/b, version_number: 2}
         - {repo_id: 9, repo_name: ada/a, version_number: 3}
+
+  - name: fact_stream_events_measures_the_journey_and_finds_the_batch_copy
+    model: fact_stream_events
+    given:
+      - input: ref('stg_stream_events')
+        rows:
+          - {event_id: "1", created_at_utc: "2026-12-01 10:00:00", produced_at_utc: "2026-12-01 12:00:00", consumed_at_utc: "2026-12-01 12:00:06"}
+          - {event_id: "2", created_at_utc: "2026-12-01 11:30:00", produced_at_utc: "2026-12-01 12:00:00", consumed_at_utc: "2026-12-01 12:00:03"}
+      - input: ref('int_events')
+        rows:
+          - {event_id: "1"}
+      - input: source('raw', 'load_log')
+        rows:
+          - {source_hour: "2026-12-01 10:00:00+00"}
+    expect:
+      rows:
+        - {event_id: "1", seconds_in_pipeline: 6, event_age_minutes: 120.1, is_in_batch: true, is_hour_in_batch: true}
+        - {event_id: "2", seconds_in_pipeline: 3, event_age_minutes: 30.05, is_in_batch: false, is_hour_in_batch: false}
+
+  - name: events_unified_takes_the_batch_copy_when_both_paths_have_an_event
+    model: events_unified
+    given:
+      - input: ref('int_events')
+        rows:
+          - {event_id: "1"}
+          - {event_id: "2"}
+      - input: ref('fact_stream_events')
+        rows:
+          - {event_id: "2", is_in_batch: true}
+          - {event_id: "3", is_in_batch: false}
+    expect:
+      rows:
+        - {event_id: "1", arrived_by: batch}
+        - {event_id: "2", arrived_by: batch}
+        - {event_id: "3", arrived_by: stream}

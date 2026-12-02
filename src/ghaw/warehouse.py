@@ -14,6 +14,7 @@ import duckdb
 from ghaw.drift import DriftFinding, DriftTracker
 from ghaw.hours import ArchiveHour
 from ghaw.parse import Event, read_hour_file
+from ghaw.stream import ensure_tables as ensure_stream_tables
 
 _SCHEMA = """
 CREATE SCHEMA IF NOT EXISTS raw;
@@ -98,6 +99,9 @@ def connect(database: str) -> duckdb.DuckDBPyConnection:
     connection = duckdb.connect(database)
     connection.execute("SET TimeZone = 'UTC'")
     connection.execute(_SCHEMA)
+    # The models read the stream tables as sources, so they must exist even in
+    # a warehouse that has never had a streaming session.
+    ensure_stream_tables(connection)
     return connection
 
 

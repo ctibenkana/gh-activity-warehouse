@@ -18,3 +18,17 @@ sources:
         description: Lines that could not be used, with the reason.
       - name: schema_drift
         description: New event types and fields seen at the source.
+
+  - name: stream
+    description: >
+      Tables written by `ghaw stream consume`, one transaction per batch of Kafka
+      messages. Events are kept for seven days.
+    schema: stream
+    tables:
+      - name: events
+        description: One row per event that arrived through Kafka, stored once.
+        columns:
+          - name: event_id
+            data_tests: [unique, not_null]
+      - name: consumer_runs
+        description: One row each time the consumer ran to its end, with its counts.

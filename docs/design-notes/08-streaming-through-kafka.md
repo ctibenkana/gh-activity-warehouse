@@ -86,7 +86,7 @@ Messages are keyed by repository id, so all events of one repository go to one p
 - **A broker that is always on.** The broker exists only for the length of a CI job. A permanent one costs money.
 - **More than one consumer.** DuckDB allows one writing process, so the three partitions are read by a single consumer. Running several would need a warehouse that accepts concurrent writers.
 - **Scale.** The duplicate check looks up every incoming event id in the whole table, which is fine for thousands of events and would need a time window for billions.
-- **Models.** The dbt models still read only the batch layer.
+- **Models.** Added later: see [design note 10](10-streamed-events-in-the-models.md).
 
 ## Next
 

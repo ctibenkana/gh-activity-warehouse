@@ -10,11 +10,14 @@ from typing import Any
 
 import pytest
 
+from ghaw.cli import main
 from ghaw.live import FeedError, Response, poll, run_live
 from ghaw.site import publish
 from ghaw.stream import LIVE_SOURCE, StreamMessage, apply_batch, ensure_tables, prune_stream
 from ghaw.warehouse import connect
 from tests.conftest import make_event
+
+PROJECT_DIR = Path(__file__).resolve().parent.parent / "transform"
 
 
 def page(events: list[dict[str, Any]], etag: str = "v1", status: int = 200) -> Response:
@@ -139,23 +142,26 @@ def test_old_streamed_events_are_pruned_and_recent_ones_kept(tmp_path: Path) -> 
     db.close()
 
 
-def test_the_quality_page_shows_streaming_sessions_once_there_are_any(tmp_path: Path) -> None:
+def test_the_quality_page_shows_streaming_sessions_once_the_models_have_them(
+    tmp_path: Path,
+) -> None:
     database = str(tmp_path / "w.duckdb")
     out = tmp_path / "site"
-    db = connect(database)
     publish_now = datetime(2026, 12, 1, 12, tzinfo=UTC)
-    db.close()
+    arguments = ["--database", database, "--project-dir", str(PROJECT_DIR)]
+    connect(database).close()
+    assert main(["transform", *arguments]) == 0
     publish(database, out, dbt_run_results=None, now=publish_now)
     assert "Streaming sessions" not in (out / "quality.html").read_text()
 
     db = connect(database)
-    ensure_tables(db)
     apply_batch(db, [message(0, "1"), message(1, "2"), message(2, "2")])
     db.execute(
         "INSERT INTO stream.consumer_runs VALUES ('github.events.live.1', 'g', "
         "now(), now(), 1, 3, 0, 2, 1, 0, 0)"
     )
     db.close()
+    assert main(["transform", *arguments]) == 0
     publish(database, out, dbt_run_results=None, now=publish_now)
 
     html = (out / "quality.html").read_text()

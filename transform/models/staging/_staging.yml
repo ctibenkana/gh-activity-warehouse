@@ -41,6 +41,22 @@ models:
       - name: is_pull_request_merged
         data_tests: [not_null]
 
+  - name: stg_stream_events
+    description: >
+      One row per event that arrived through Kafka, cleaned with the same rules
+      as stg_events, plus where and when it travelled.
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+      - name: created_at_utc
+        data_tests: [not_null]
+      - name: consumed_at_utc
+        data_tests: [not_null]
+      - name: is_bot_actor
+        data_tests: [not_null]
+      - name: is_pull_request_merged
+        data_tests: [not_null]
+
 unit_tests:
   - name: stg_events_keeps_the_earliest_copy_of_a_repeated_event
     model: stg_events
