@@ -26,7 +26,7 @@ GitHub events feed ──> produce-live ──> Kafka ──> consume ──> st
 
 **The pipeline is fast and the data is old.** An event took half a second to get from Kafka into the warehouse, but had happened a median of nearly six hours earlier. I then looked at single pages of the feed directly: the events on one page were between five minutes and two days old. The delay is in how GitHub publishes events to this feed, not in anything this project runs. A dashboard built on this feed could say "updated seconds ago" and still be hours behind, which is why the page reports event age and not only pipeline delay.
 
-**The live feed and GH Archive barely overlap.** Of 84 live events from hours the batch layer had already loaded, none was in the GH Archive files for those hours. A separate check of 14 live events against the two matching archive files gave the same answer. Both sources carry a small sample of public activity, so this is plausible, but the samples are small and I have not established the cause. The page shows the current figure after every daily run.
+**The live feed and GH Archive barely overlap.** Of 84 live events from hours the batch layer had already loaded, none was in the GH Archive files for those hours. A separate check of 14 live events against the two matching archive files gave the same answer. Both sources carry a small sample of public activity, so this is plausible, but the samples are small and I have not established the cause. The page shows the current figure after every daily run. A day later, once the batch layer had loaded all the hours those 391 events came from, 16 of them (4%) were in the archive files: a small overlap, not none.
 
 ## Decisions, and the alternatives
 
